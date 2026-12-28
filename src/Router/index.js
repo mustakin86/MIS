@@ -107,6 +107,11 @@ const routes = [
         name: 'AddMachine',
         component: () => import('@/views/machine_inventory/addMachine.vue')
       },
+       {
+        path: '/DailyCutting',
+        name: 'DailyCutting',
+        component: () => import('@/views/DailyReport/DailyCutting.vue')
+      },
       {
         path: '/Add_MC_Line_Wise',
         name: 'AddMCLineWise',
