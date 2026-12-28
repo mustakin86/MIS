@@ -12,12 +12,12 @@ const routes = [
         name: 'Dashboard',
         component: Dashboard
       },
-         {
-        path: '/add_new_Order',
+      {
+        path: '/addNewOrderNo',
         name: 'AddNewOrder',
-        component: () => import('@/views/OrderMaster/add_new_Order.vue')
+        component: () => import('@/views/OrderMaster/addNewOrderNo.vue')
       },
-             {
+      {
         path: '/live_board',
         name: 'LiveBoard',
         component: () => import('@/views/Production_monitoring/live_board.vue')
@@ -28,11 +28,16 @@ const routes = [
         component: () => import('@/views/Library/item_list.vue')
       },
       {
+        path: '/buyer_list',
+        name: 'BuyerList',
+        component: () => import('@/views/Library/buyer_list.vue')
+      },
+      {
         path: '/machine_list',
         name: 'MachineList',
         component: () => import('@/views/Library/machine_list.vue')
       },
-       {
+      {
         path: '/add_line',
         name: 'AddLine',
         component: () => import('@/views/Library/add_line.vue')
@@ -101,6 +106,11 @@ const routes = [
         path: '/addMachine',
         name: 'AddMachine',
         component: () => import('@/views/machine_inventory/addMachine.vue')
+      },
+      {
+        path: '/Add_MC_Line_Wise',
+        name: 'AddMCLineWise',
+        component: () => import('@/views/machine_inventory/Add_MC_Line_Wise.vue')
       }
     ]
   }

@@ -46,7 +46,7 @@
           <div class="collapse ms-3 border-start ps-2 my-1" id="order_master">
             <ul class="nav nav-pills flex-column gap-1">
               <li>
-                <RouterLink to="/add_new_Order" class="nav-link py-1 fs-7">Add New Order</RouterLink>
+                <RouterLink to="/addNewOrderNo" class="nav-link py-1 fs-7">Add New Order</RouterLink>
               </li>
             </ul>
           </div>
@@ -128,6 +128,9 @@
             <ul class="nav nav-pills flex-column gap-1">
               <li>
                 <RouterLink to="/item_list" class="nav-link py-1 fs-7">Item List</RouterLink>
+              </li>
+              <li>
+                <RouterLink to="/buyer_list" class="nav-link py-1 fs-7">Buyer List</RouterLink>
               </li>
               <li>
                 <RouterLink to="/machine_list" class="nav-link py-1 fs-7">Machine List</RouterLink>
@@ -235,6 +238,9 @@
             <ul class="nav nav-pills flex-column gap-1">
               <li>
                 <RouterLink to="/addMachine" class="nav-link py-1 fs-7">Add Machine</RouterLink>
+              </li>
+              <li>
+                <RouterLink to="/Add_MC_Line_Wise" class="nav-link py-1 fs-7">Add MC Line Wise</RouterLink>
               </li>
             </ul>
           </div>

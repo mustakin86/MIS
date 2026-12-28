@@ -76,7 +76,10 @@
                 class="excel-row">
                 <td class="row-index-cell">{{ index + 1 }}</td>
                 <td v-for="header in HEADERS" :key="header" class="excel-cell">
-                  <span v-if="header === 'QRcode'" class="badge badge-code">{{ record[header] || '-' }}</span>
+                  <span v-if="header === 'Date' || header === 'Created_Date'">
+                    {{ normalizeDateToDDMMYYYY(record[header] || record.Created_Date || record.Date) || '-' }}
+                  </span>
+                  <span v-else-if="header === 'QRcode'" class="badge badge-code">{{ record[header] || '-' }}</span>
                   <span v-else-if="header === 'Ttl_Time'" class="badge badge-ttl">{{ record[header] || '-' }}</span>
                   <span v-else-if="header === 'Duration_time'">{{ getFormattedDurationCell(record) }}</span>
                   <span v-else-if="header === 'Status'" :class="getStatusBadgeClass(record[header])">
@@ -111,7 +114,7 @@
         <div class="charts-row" v-if="filteredRecords.length > 0">
           <div class="chart-col">
             <div class="chart-container-wrapper">
-              <div class="chart-header-title">Daily Line Wise (Loss Minute &amp; Pcs)</div>
+              <div class="chart-header-title">Daily Line Wise ({{ todayDateStr }} - Loss Minute &amp; Pcs)</div>
               <div class="chart-canvas-box">
                 <Bar :data="DailyLineWiseBarChart" :options="barChartOptions" />
               </div>
@@ -119,7 +122,7 @@
           </div>
           <div class="chart-col">
             <div class="chart-container-wrapper">
-              <div class="chart-header-title">Daily Department Wise (Loss Minute &amp; Pcs)</div>
+              <div class="chart-header-title">Daily Department Wise ({{ todayDateStr }} - Loss Minute &amp; Pcs)</div>
               <div class="chart-canvas-box">
                 <Bar :data="DailyDepartmentWiseBarChart" :options="barChartOptions" />
               </div>
@@ -133,7 +136,7 @@
         <div class="charts-row" style="margin-top: 16px;" v-if="records.length > 0">
           <div class="chart-col" style="flex: 1; min-width: 320px;">
             <div class="chart-container-wrapper">
-              <div class="chart-header-title">Day-wise NPT Analysis (Lost Minutes vs Financial Loss)</div>
+              <div class="chart-header-title">Day-wise NPT Analysis (DD-MM-YYYY: Lost Minutes vs Financial Loss)</div>
               <div class="chart-canvas-box" style="height: 340px;">
                 <Bar :data="dayWiseBarChartData" :options="barChartOptions" />
               </div>
@@ -246,6 +249,8 @@
         <div class="form-group" v-if="pendingResolveRecord && !cameraActive">
           <div class="resolved-info-banner">
             <div><strong>Scanned Machine:</strong> {{ pendingResolveRecord.QRcode }}</div>
+            <div><strong>Date:</strong> {{ normalizeDateToDDMMYYYY(pendingResolveRecord.Created_Date) || todayDateStr }}
+            </div>
             <div><strong>Start Time:</strong> {{ pendingResolveRecord.Start_time || '-' }}</div>
           </div>
           <label for="manpowerInput">Effective Manpower:</label>
@@ -379,32 +384,53 @@ const clearStatusBanner = () => {
   statusBanner.value = { type: '', message: '' };
 };
 
-const getCurrentDDMMYYYY = () => {
-  const now = new Date();
-  const day = String(now.getDate()).padStart(2, '0');
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const year = now.getFullYear();
+const formatDateObjToDDMMYYYY = (dateObj) => {
+  if (!(dateObj instanceof Date) || Number.isNaN(dateObj.getTime())) return '';
+  const day = String(dateObj.getDate()).padStart(2, '0');
+  const month = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const year = dateObj.getFullYear();
   return `${day}-${month}-${year}`;
 };
 
-const normalizeDateToDDMMYYYY = (rawDate) => {
-  const str = String(rawDate || '').trim();
-  if (!str) return '';
+const getCurrentDDMMYYYY = () => formatDateObjToDDMMYYYY(new Date());
 
-  const dmyMatch = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
-  if (dmyMatch) {
-    const dd = String(dmyMatch[1]).padStart(2, '0');
-    const mm = String(dmyMatch[2]).padStart(2, '0');
-    const yyyy = dmyMatch[3];
-    return `${dd}-${mm}-${yyyy}`;
+const normalizeDateToDDMMYYYY = (rawDate) => {
+  if (!rawDate) return '';
+  if (rawDate instanceof Date) {
+    return formatDateObjToDDMMYYYY(rawDate);
   }
 
-  const ymdMatch = str.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  const str = String(rawDate).trim();
+  if (!str) return '';
+
+  // 1. DD-MM-YYYY or DD/MM/YYYY (with optional trailing time)
+  const dmyMatch = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})(?:\b|T|\s|$)/);
+  if (dmyMatch) {
+    const p1 = parseInt(dmyMatch[1], 10);
+    const p2 = parseInt(dmyMatch[2], 10);
+    const yyyy = dmyMatch[3];
+    if (p1 > 12 && p2 >= 1 && p2 <= 12) {
+      return `${String(p1).padStart(2, '0')}-${String(p2).padStart(2, '0')}-${yyyy}`;
+    }
+    if (p2 > 12 && p1 >= 1 && p1 <= 12) {
+      return `${String(p2).padStart(2, '0')}-${String(p1).padStart(2, '0')}-${yyyy}`;
+    }
+    return `${String(p1).padStart(2, '0')}-${String(p2).padStart(2, '0')}-${yyyy}`;
+  }
+
+  // 2. YYYY-MM-DD or YYYY/MM/DD (with optional ISO timestamp)
+  const ymdMatch = str.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:\b|T|\s|$)/);
   if (ymdMatch) {
     const yyyy = ymdMatch[1];
     const mm = String(ymdMatch[2]).padStart(2, '0');
     const dd = String(ymdMatch[3]).padStart(2, '0');
     return `${dd}-${mm}-${yyyy}`;
+  }
+
+  // 3. Fallback Date parsing (e.g. "Dec 03, 2026" or ISO strings)
+  const parsed = new Date(str);
+  if (!Number.isNaN(parsed.getTime())) {
+    return formatDateObjToDDMMYYYY(parsed);
   }
 
   return str;
@@ -531,7 +557,8 @@ const normalizeRecordsList = (rawData) => {
     .reverse()
     .map((row) => {
       if (!row || typeof row !== 'object') return row;
-      const normalizedDate = normalizeDateToDDMMYYYY(row.Created_Date || row.Date || '');
+      const rawDate = row.Created_Date || row.Date || '';
+      const normalizedDate = normalizeDateToDDMMYYYY(rawDate);
       return normalizedDate ? { ...row, Created_Date: normalizedDate } : row;
     });
 };
@@ -703,19 +730,17 @@ const processScan = async (scannedCode) => {
 
     records.value.unshift(newEntry);
     closeScanModal();
-    showBanner(`NPT started for ${code}. Saving...`, 'info', 2500);
+    showBanner(`NPT started for ${code} on ${currentDateStr}. Saving...`, 'info', 2500);
 
     const saved = await dbAPI.saveRecord(SHEET_NAME, newEntry, 'create');
     if (saved && typeof saved === 'object') {
       const merged = { ...newEntry, ...(saved.data || saved) };
-      if (merged.Created_Date) {
-        merged.Created_Date = normalizeDateToDDMMYYYY(merged.Created_Date);
-      }
+      merged.Created_Date = normalizeDateToDDMMYYYY(merged.Created_Date) || currentDateStr;
       Object.assign(newEntry, merged);
     }
 
     await refreshRecords(false, true);
-    showBanner(`NPT logged for ${code}.`, 'success', 3000);
+    showBanner(`NPT logged for ${code} (${currentDateStr}).`, 'success', 3000);
   } catch (error) {
     console.error('Failed to process scan action:', error);
     const msg = error?.message || 'Please try again.';
@@ -740,10 +765,11 @@ const finalizeResolution = async () => {
     const manCount = Math.max(1, Number(effectiveManpower.value) || 1);
 
     const existingDate = String(target.Created_Date || '').trim();
-    const normalizedCreatedDate =
-      !existingDate || existingDate.includes(':')
+    const normalizedCreatedDate = /^\d{2}-\d{2}-\d{4}$/.test(existingDate)
+      ? existingDate
+      : !existingDate || existingDate.includes(':')
         ? currentDateStr
-        : normalizeDateToDDMMYYYY(existingDate);
+        : normalizeDateToDDMMYYYY(existingDate) || currentDateStr;
 
     const startSeconds = parseTotalSecondsFrom12h(target.Start_time);
     const endSeconds = parseTotalSecondsFrom12h(endTimeFormatted);
@@ -772,7 +798,7 @@ const finalizeResolution = async () => {
 
     Object.assign(target, updatedPayload);
     closeScanModal();
-    showBanner(`Resolved ${target.QRcode} (${target.Ttl_Time}).`, 'success', 3500);
+    showBanner(`Resolved ${target.QRcode} (${target.Ttl_Time}) on ${normalizedCreatedDate}.`, 'success', 3500);
 
     await refreshRecords(false, true);
   } catch (error) {
@@ -789,8 +815,8 @@ const formatHeader = (headerKey) => String(headerKey || '').replace(/_/g, ' ');
 
 const getStatusBadgeClass = (status) => {
   const normalized = String(status || '').trim().toLowerCase();
-  return normalized === 'solved' || normalized === 'resolved'
-    ? 'badge badge-status-solved'
+  return normalized === 'resolved'
+    ? 'badge badge-status-resolved'
     : 'badge badge-status-pending';
 };
 
@@ -950,48 +976,48 @@ function isMachineCode(val = '') {
 }
 
 const monthlyMachineWiseBarChartData = computed(() => {
-  const machineMap = {}
+  const machineMap = {};
 
-    ; (records.value || []).forEach((record) => {
-      const monthKey = getRecordMonthKey(record)
-      if (selectedMonth.value && selectedMonth.value !== 'ALL' && monthKey !== selectedMonth.value) {
-        return
+  (records.value || []).forEach((record) => {
+    const monthKey = getRecordMonthKey(record);
+    if (selectedMonth.value && selectedMonth.value !== 'ALL' && monthKey !== selectedMonth.value) {
+      return;
+    }
+
+    const machineLabel = String(
+      record.QRcode ?? record.Machine_No ?? record.Machine ?? record.machine ?? ''
+    ).trim();
+
+    if (!isMachineCode(machineLabel)) return;
+
+    const mins = parseNumericMinutes(record.Ttl_Time);
+    const dayKey = normalizeDateToDDMMYYYY(record.Created_Date || record.Date || '');
+
+    if (!machineMap[machineLabel]) {
+      machineMap[machineLabel] = {
+        sum: 0,
+        count: 0,
+        daysSet: new Set()
+      };
+    }
+
+    machineMap[machineLabel].sum += mins;
+
+    const isBroken = mins > 0 || Boolean(record.End_Time || record.End_time);
+    if (isBroken) {
+      machineMap[machineLabel].count += 1;
+      if (dayKey) {
+        machineMap[machineLabel].daysSet.add(dayKey);
       }
-
-      const machineLabel = String(
-        record.QRcode ?? record.Machine_No ?? record.Machine ?? record.machine ?? ''
-      ).trim()
-
-      if (!isMachineCode(machineLabel)) return
-
-      const mins = parseNumericMinutes(record.Ttl_Time)
-      const dayKey = normalizeDateToDDMMYYYY(record.Created_Date || record.Date || '')
-
-      if (!machineMap[machineLabel]) {
-        machineMap[machineLabel] = {
-          sum: 0,
-          count: 0,
-          daysSet: new Set()
-        }
-      }
-
-      machineMap[machineLabel].sum += mins
-
-      const isBroken = mins > 0 || Boolean(record.End_Time || record.End_time)
-      if (isBroken) {
-        machineMap[machineLabel].count += 1
-        if (dayKey) {
-          machineMap[machineLabel].daysSet.add(dayKey)
-        }
-      }
-    })
+    }
+  });
 
   const sortedMachines = Object.keys(machineMap).sort(
     (a, b) => machineMap[b].sum - machineMap[a].sum
-  )
+  );
 
-  const counts = sortedMachines.map((m) => machineMap[m].count)
-  const daysCounts = sortedMachines.map((m) => machineMap[m].daysSet.size)
+  const counts = sortedMachines.map((m) => machineMap[m].count);
+  const daysCounts = sortedMachines.map((m) => machineMap[m].daysSet.size);
 
   return {
     labels: sortedMachines,
@@ -1008,57 +1034,58 @@ const monthlyMachineWiseBarChartData = computed(() => {
         label: 'Broken Times',
         data: counts,
         brokenCounts: counts,
-        days: daysCounts,
+        daysBroken: daysCounts,
         backgroundColor: '#dc2626',
         borderRadius: 2
       }
     ]
-  }
-})
+  };
+});
+
 const monthlyMachineWiseLoessBarChartData = computed(() => {
-  const machineMap = {}
+  const machineMap = {};
 
-    ; (records.value || []).forEach((record) => {
-      const monthKey = getRecordMonthKey(record)
-      if (selectedMonth.value && selectedMonth.value !== 'ALL' && monthKey !== selectedMonth.value) {
-        return
+  (records.value || []).forEach((record) => {
+    const monthKey = getRecordMonthKey(record);
+    if (selectedMonth.value && selectedMonth.value !== 'ALL' && monthKey !== selectedMonth.value) {
+      return;
+    }
+
+    const machineLabel = String(
+      record.QRcode ?? record.Machine_No ?? record.Machine ?? record.machine ?? ''
+    ).trim();
+
+    if (!isMachineCode(machineLabel)) return;
+
+    const mins = parseNumericMinutes(record.Ttl_Time);
+    const dayKey = normalizeDateToDDMMYYYY(record.Created_Date || record.Date || '');
+
+    if (!machineMap[machineLabel]) {
+      machineMap[machineLabel] = {
+        sum: 0,
+        count: 0,
+        daysSet: new Set()
+      };
+    }
+
+    machineMap[machineLabel].sum += mins;
+
+    const isBroken = mins > 0 || Boolean(record.End_Time || record.End_time);
+    if (isBroken) {
+      machineMap[machineLabel].count += 1;
+      if (dayKey) {
+        machineMap[machineLabel].daysSet.add(dayKey);
       }
-
-      const machineLabel = String(
-        record.QRcode ?? record.Machine_No ?? record.Machine ?? record.machine ?? ''
-      ).trim()
-
-      if (!isMachineCode(machineLabel)) return
-
-      const mins = parseNumericMinutes(record.Ttl_Time)
-      const dayKey = normalizeDateToDDMMYYYY(record.Created_Date || record.Date || '')
-
-      if (!machineMap[machineLabel]) {
-        machineMap[machineLabel] = {
-          sum: 0,
-          daysSet: new Set()
-        }
-      }
-
-      machineMap[machineLabel].sum += mins
-
-      const isBroken = mins > 0 || Boolean(record.End_Time || record.End_time)
-      if (isBroken) {
-        machineMap[machineLabel].count += 1
-        if (dayKey) {
-          machineMap[machineLabel].daysSet.add(dayKey)
-        }
-      }
-    })
+    }
+  });
 
   const sortedMachines = Object.keys(machineMap).sort(
     (a, b) => machineMap[b].sum - machineMap[a].sum
-  )
+  );
 
-  const minutesList = sortedMachines.map((m) => Number(machineMap[m].sum.toFixed(2)))
-
-  const counts = sortedMachines.map((m) => machineMap[m].count)
-  const daysCounts = sortedMachines.map((m) => machineMap[m].daysSet.size)
+  const minutesList = sortedMachines.map((m) => Number(machineMap[m].sum.toFixed(2)));
+  const counts = sortedMachines.map((m) => machineMap[m].count);
+  const daysCounts = sortedMachines.map((m) => machineMap[m].daysSet.size);
 
   return {
     labels: sortedMachines,
@@ -1080,8 +1107,8 @@ const monthlyMachineWiseLoessBarChartData = computed(() => {
         borderRadius: 2
       }
     ]
-  }
-})
+  };
+});
 
 const monthlyMultiLineMinutesChartData = computed(() => {
   const allProblems = [...new Set(records.value.map((r) => r.Type_of_Problem || 'Unassigned'))].sort();
@@ -1477,7 +1504,7 @@ const lineChartMinutesOptions = {
   font-weight: bold;
 }
 
-.badge-status-solved {
+.badge-status-resolved {
   background: #dcfce7;
   color: #16a34a;
   border: 1px solid #bbf7d0;

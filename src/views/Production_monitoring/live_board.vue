@@ -1,6 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
-import { Html5Qrcode } from 'html5-qrcode'
+import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { dbAPI as Unit_line_API } from '@/services/unit_line_api.js'
 import { dbAPI as item_API } from '@/services/item_api.js'
 import { dbAPI } from '@/services/live-board/shift_api.js'
@@ -16,8 +15,7 @@ const SHIFT_RULES_STORAGE_KEY = 'mis_live_board_shift_rules_v1'
 const LINES_PER_UNIT = 8
 const NPT_ALERT_THRESHOLD_MIN = 30
 const DEFAULT_FALLBACK_UNITS = ['Unit-1', 'Unit-2', 'Unit-3', 'Unit-4']
-const DEFAULT_SHIFT_HOURS = 8
-const FIRST_SLOT_OFFSET_MINUTES = 80
+const MINUTE = 60
 
 const NPT_PROBLEM_TYPES = [
   'MACHINE PROBLEM',
@@ -51,24 +49,90 @@ const DEFAULT_SLOT_TEMPLATES = [
   { ratio: 0.125, dhu: 0.0, downtimeMin: 0, problem: null }
 ]
 
-/**
- * Calculates target pieces for a given slot duration using:
- * Target = (Total Manpower * slotMinutes * (Target Efficiency / 100)) / SMV
- */
+function calculateHourlyLineTargetFromEfficiency(
+  operators = 0,
+  helpers = 0,
+  smv = 0,
+  targetEfficiencyPct = 0,
+) {
+  const Ttlmanpower = Math.max(0, Number(operators) || 0) + Math.max(0, Number(helpers) || 0)
+  const Smv = Math.max(0.1, Number(smv) || 0)
+  const TargetEfficiency = Math.max(0, Number(targetEfficiencyPct) || 0) / 100
+  const mins = Math.max(0, Number(MINUTE) ?? 60)
+
+  const earnedMinutes = Ttlmanpower * mins * TargetEfficiency
+  return Math.round(earnedMinutes / Smv)
+}
+
+function calcHourlyTargetFromEfficiency(
+  operators = 0,
+  helpers = 0,
+  smv = 0,
+  targetEfficiencyPct = 0
+) {
+  return calculateHourlyLineTargetFromEfficiency(operators, helpers, smv, targetEfficiencyPct)
+}
+
 function calcSlotTargetFromEfficiency(
   operators = 0,
   helpers = 0,
-  smv = 14,
-  targetEfficiencyPct = 75,
-  slotMinutes = 60
+  smv = 0,
+  targetEfficiencyPct = 0,
+  slotMins = 60
 ) {
   const manpower = Math.max(0, Number(operators) || 0) + Math.max(0, Number(helpers) || 0)
-  const cleanSmv = Math.max(0.1, Number(smv) || 14)
-  const effDecimal = Math.max(0, Number(targetEfficiencyPct) || 0) / 100
-  const mins = Math.max(0, Number(slotMinutes) || 60)
+  const safeSmv = Math.max(0.1, Number(smv) || 0)
+  const eff = Math.max(0, Number(targetEfficiencyPct) || 0) / 100
+  const mins = Math.max(0, Number(slotMins) || 0)
+  return Math.round((manpower * mins * eff) / safeSmv)
+}
 
-  const earnedMinutes = manpower * mins * effDecimal
-  return Math.round(earnedMinutes / cleanSmv)
+function calcDailyTargetFromHourly(hourlyTarget = 0, durationHours = 8) {
+  const cleanHourly = Math.max(0, Math.round(Number(hourlyTarget) || 0))
+  const hrs = getConfiguredDurationHours(durationHours)
+  return Math.round(cleanHourly * hrs)
+}
+
+function resolveSlotTarget(
+  lineConfig = {},
+  slot = {},
+  slotIdx = 0,
+  hourlyTargetFallback = 0,
+  sameTargetToShiftClose = false
+) {
+  const baseHourly =
+    Number(lineConfig?.hourlyTarget ?? lineConfig?.Hourly_Target) ||
+    Number(hourlyTargetFallback) ||
+    calcHourlyTargetFromEfficiency(
+      lineConfig?.operators ?? 0,
+      lineConfig?.helpers ?? 0,
+      lineConfig?.smv ?? 0.0,
+      lineConfig?.targetEfficiency ?? 0
+    )
+
+  if (sameTargetToShiftClose) {
+    return Math.max(0, Math.round(baseHourly))
+  }
+
+  const slotMins = getSlotMinutes(slot, slotIdx === 0 ? FIRST_SLOT_OFFSET_MINUTES : 60)
+  const hasEfficiencyInputs =
+    lineConfig &&
+    (lineConfig.smv !== undefined ||
+      lineConfig.targetEfficiency !== undefined ||
+      lineConfig.operators !== undefined ||
+      lineConfig.helpers !== undefined)
+
+  if (hasEfficiencyInputs) {
+    return calcSlotTargetFromEfficiency(
+      lineConfig.operators ?? 0,
+      lineConfig.helpers ?? 2,
+      lineConfig.smv ?? 0.0,
+      lineConfig.targetEfficiency ?? 0,
+      slotMins
+    )
+  }
+
+  return Math.round(baseHourly * (Number(slot?.ratio) || 0.125))
 }
 
 function getSlotMinutes(slot, fallbackMins = 60) {
@@ -291,9 +355,6 @@ function buildShiftSlotsFromStartPlus80Min(
   return slots
 }
 
-/**
- * Maps a scan/submission timestamp (Date) to the active shift slot index.
- */
 function findSlotIndexForScanTime(
   scanDate = new Date(),
   startTime = '08:00',
@@ -307,17 +368,23 @@ function findSlotIndexForScanTime(
     scanMin += 1440
   }
 
-  const elapsed = scanMin - startMin
-  if (elapsed < FIRST_SLOT_OFFSET_MINUTES) {
-    return 0
+  let elapsed = scanMin - startMin
+  if (elapsed < 0) return 0
+
+  for (let i = 0; i < slots.length; i++) {
+    const dur = getSlotMinutes(slots[i], i === 0 ? FIRST_SLOT_OFFSET_MINUTES : 60)
+    if (elapsed < dur) {
+      return i
+    }
+    elapsed -= dur
   }
 
-  const afterFirst = elapsed - FIRST_SLOT_OFFSET_MINUTES
-  const extraIdx = Math.floor(afterFirst / 60) + 1
-  return Math.max(0, Math.min(slots.length - 1, extraIdx))
+  return slots.length - 1
 }
 
 const initialId = 'SHF-001'
+const FIRST_SLOT_OFFSET_MINUTES = 80
+const DEFAULT_SHIFT_HOURS = 8
 const initialShift = 'Shift A (Day)'
 const initialStart = '08:00'
 const initialHours = DEFAULT_SHIFT_HOURS
@@ -329,6 +396,9 @@ const submissionDate = ref(initialDate)
 const shiftRules = ref([])
 const isSavingShift = ref(false)
 const isSavingLineSetting = ref(false)
+const nowDateRef = ref(new Date())
+const lastScanDateRef = ref(null)
+const lastUpdated = ref(new Date().toLocaleTimeString())
 
 const shiftConfig = ref({
   id: initialId,
@@ -343,6 +413,7 @@ const shiftConfig = ref({
   create_at: initialCreatedAt,
   autoAlignActiveHour: false,
   recalcHourlyTargets: true,
+  sameTargetToShiftClose: false,
   slots: buildShiftSlotsFromStartPlus80Min(
     initialStart,
     initialHours,
@@ -356,6 +427,36 @@ const shiftConfig = ref({
 })
 
 const BASE_HOURS = computed(() => shiftConfig.value.slots)
+
+function getLastScanSlotIndex(
+  scanDate = lastScanDateRef.value,
+  startTime = shiftConfig.value.Shift_Start_time || shiftConfig.value.startTime,
+  slots = BASE_HOURS.value
+) {
+  if (!scanDate || !Array.isArray(slots) || slots.length === 0) {
+    return -1
+  }
+  const idx = findSlotIndexForScanTime(scanDate, startTime, slots)
+  return Math.min(Math.max(0, idx), slots.length - 1)
+}
+
+function calcTargetUpToLastScan(
+  hourlyRows = [],
+  hourlyTarget = 0,
+  lastScanSlotIdx = -1
+) {
+  if (lastScanSlotIdx < 0 || !Array.isArray(hourlyRows) || hourlyRows.length === 0) {
+    return 0
+  }
+  const cleanHourly = Math.max(0, Math.round(Number(hourlyTarget) || 0))
+  const limit = Math.min(lastScanSlotIdx, hourlyRows.length - 1)
+  let sum = 0
+  for (let i = 0; i <= limit; i++) {
+    const rowTarget = Math.max(0, Math.round(Number(hourlyRows[i]?.target) || 0))
+    sum += cleanHourly > 0 ? cleanHourly : rowTarget
+  }
+  return Math.round(sum)
+}
 
 const isShiftModalOpen = ref(false)
 const shiftDraft = ref({
@@ -371,6 +472,7 @@ const shiftDraft = ref({
   create_at: initialCreatedAt,
   autoAlignActiveHour: false,
   recalcHourlyTargets: true,
+  sameTargetToShiftClose: false,
   slots: []
 })
 
@@ -467,10 +569,10 @@ function getLineShiftContext(line, fallbackDateKey = submissionDate.value) {
 
   const effectiveStartLabel = String(
     matchedRule?.Shift_Start_time ||
-      line?.Shift_Start_time ||
-      shiftConfig.value.Shift_Start_time ||
-      shiftConfig.value.startTime ||
-      '08:00'
+    line?.Shift_Start_time ||
+    shiftConfig.value.Shift_Start_time ||
+    shiftConfig.value.startTime ||
+    '08:00'
   ).trim()
   const ruleStartMin = parseFlexibleTimeToMinutes(effectiveStartLabel, 8 * 60)
   const cleanRuleStart = formatMinutesToHHMM(ruleStartMin)
@@ -509,9 +611,7 @@ function loadSavedShiftConfig() {
         shiftRules.value = parsedRules
       }
     }
-  } catch (_) {
-    // Ignore invalid rules storage
-  }
+  } catch (_) { }
 
   try {
     const raw = window.localStorage.getItem(SHIFT_STORAGE_KEY)
@@ -543,6 +643,7 @@ function loadSavedShiftConfig() {
         create_at: createdAtIso,
         autoAlignActiveHour: Boolean(parsed.autoAlignActiveHour),
         recalcHourlyTargets: parsed.recalcHourlyTargets !== false,
+        sameTargetToShiftClose: Boolean(parsed.sameTargetToShiftClose),
         slots: buildShiftSlotsFromStartPlus80Min(
           cleanStart,
           savedHours,
@@ -555,9 +656,7 @@ function loadSavedShiftConfig() {
         )
       }
     }
-  } catch (_) {
-    // Ignore invalid storage
-  }
+  } catch (_) { }
 }
 
 function persistShiftConfig(cfg) {
@@ -565,9 +664,7 @@ function persistShiftConfig(cfg) {
   try {
     window.localStorage.setItem(SHIFT_STORAGE_KEY, JSON.stringify(cfg))
     window.localStorage.setItem(SHIFT_RULES_STORAGE_KEY, JSON.stringify(shiftRules.value))
-  } catch (_) {
-    // Ignore storage quota errors
-  }
+  } catch (_) { }
 }
 
 function createEmptyShiftRow(
@@ -578,7 +675,9 @@ function createEmptyShiftRow(
   createdAtIso = new Date().toISOString(),
   dateKey = toDateKey(new Date())
 ) {
+  const uid = `shf-row-${Date.now()}-${rowIdx}-${Math.random().toString(36).slice(2, 6)}`
   return {
+    _uid: uid,
     id: `${baseId}-${rowIdx + 1}`,
     section: '',
     hour: '',
@@ -617,6 +716,7 @@ function openShiftControlModal() {
     create_at: createdAtIso,
     autoAlignActiveHour: Boolean(shiftConfig.value.autoAlignActiveHour),
     recalcHourlyTargets: shiftConfig.value.recalcHourlyTargets !== false,
+    sameTargetToShiftClose: Boolean(shiftConfig.value.sameTargetToShiftClose),
     slots: [createEmptyShiftRow(0, cleanId, cleanShift, '', createdAtIso, activeDateKey)]
   }
   isShiftModalOpen.value = true
@@ -645,6 +745,7 @@ function resetShiftDraft() {
     create_at: createdAtIso,
     autoAlignActiveHour: Boolean(shiftConfig.value.autoAlignActiveHour),
     recalcHourlyTargets: shiftConfig.value.recalcHourlyTargets !== false,
+    sameTargetToShiftClose: Boolean(shiftConfig.value.sameTargetToShiftClose),
     slots: [createEmptyShiftRow(0, cleanId, cleanShift, '', createdAtIso, activeDateKey)]
   }
 }
@@ -726,7 +827,8 @@ function removeShiftSlot(sIdx) {
 
 function applyShiftConfigToLines(nextConfig, savedDateKey = toDateKey(submissionDate.value)) {
   const maxSlotIdx = Math.max(0, (nextConfig.slots || []).length - 1)
-  const refNow = new Date()
+  const refNow = nowDateRef.value
+  const holdSameToClose = Boolean(nextConfig.sameTargetToShiftClose)
 
   linesData.value.forEach((line, lIdx) => {
     const { matchedRule, effectiveStartLabel, cleanRuleStart, ruleSlots } = getLineShiftContext(
@@ -735,12 +837,18 @@ function applyShiftConfigToLines(nextConfig, savedDateKey = toDateKey(submission
     )
 
     line.submissionDate = savedDateKey
+    line.date = savedDateKey
     if (matchedRule?.Shift) {
       line.Shift = matchedRule.Shift
     } else if (!line.Shift) {
       line.Shift = nextConfig.Shift
     }
     line.Shift_Start_time = effectiveStartLabel
+
+    const lineHourlyTarget = Math.max(
+      0,
+      Math.round(Number(line.hourlyTarget ?? line.Hourly_Target) || 0)
+    )
 
     const existingRows = Array.isArray(line.hourlyRows) ? line.hourlyRows : []
     const existingBySlotLabel = new Map(
@@ -753,18 +861,19 @@ function applyShiftConfigToLines(nextConfig, savedDateKey = toDateKey(submission
     line.hourlyRows = baseSlotsForRows.map((slot, idx) => {
       const slotLabel = String(slot.section || slot.hour || '').trim()
       const prev = existingBySlotLabel.get(slotLabel) || existingRows[idx]
-      const slotMins = getSlotMinutes(slot, idx === 0 ? FIRST_SLOT_OFFSET_MINUTES : 60)
 
-      const computedTarget = calcSlotTargetFromEfficiency(
-        line.operators,
-        line.helpers,
-        line.smv,
-        line.targetEfficiency,
-        slotMins
-      )
+      const computedTarget = lineHourlyTarget > 0
+        ? lineHourlyTarget
+        : resolveSlotTarget(
+          line,
+          slot,
+          idx,
+          line.hourlyTarget ?? line.Hourly_Target,
+          holdSameToClose
+        )
 
       const target =
-        nextConfig.recalcHourlyTargets || !prev
+        nextConfig.recalcHourlyTargets || holdSameToClose || !prev || lineHourlyTarget > 0
           ? computedTarget
           : Number(prev.target) || computedTarget
       totalEfficiencyTarget += target
@@ -773,19 +882,19 @@ function applyShiftConfigToLines(nextConfig, savedDateKey = toDateKey(submission
       const dhu = prev ? Math.max(0, Number(prev.dhu) || 0) : actual > 0 ? slot.dhu : 0
       const qcPass = prev
         ? Math.min(
-            actual,
-            Math.max(0, Math.round(Number(prev.qcPass) ?? calcHourQcPass(actual, dhu)))
-          )
+          actual,
+          Math.max(0, Math.round(Number(prev.qcPass) ?? calcHourQcPass(actual, dhu)))
+        )
         : calcHourQcPass(actual, dhu)
       const downtimeMin = prev ? Math.max(0, Number(prev.downtimeMin) || 0) : 0
       const nptProblems = prev
         ? normalizeNptProblems(
-            prev.nptProblems,
-            downtimeMin,
-            slot.problem || NPT_PROBLEM_TYPES[(lIdx + idx) % NPT_PROBLEM_TYPES.length],
-            lIdx,
-            idx
-          )
+          prev.nptProblems,
+          downtimeMin,
+          slot.problem || NPT_PROBLEM_TYPES[(lIdx + idx) % NPT_PROBLEM_TYPES.length],
+          lIdx,
+          idx
+        )
         : []
 
       return {
@@ -799,7 +908,7 @@ function applyShiftConfigToLines(nextConfig, savedDateKey = toDateKey(submission
       }
     })
 
-    if (nextConfig.recalcHourlyTargets && totalEfficiencyTarget > 0) {
+    if ((nextConfig.recalcHourlyTargets || holdSameToClose) && totalEfficiencyTarget > 0) {
       line.dailyTarget = totalEfficiencyTarget
     }
 
@@ -892,9 +1001,9 @@ async function saveShiftControl() {
 
   const firstSlotStartRaw = String(
     filledSlots[0]?.Shift_Start_time ||
-      shiftConfig.value.Shift_Start_time ||
-      shiftConfig.value.startTime ||
-      '08:00'
+    shiftConfig.value.Shift_Start_time ||
+    shiftConfig.value.startTime ||
+    '08:00'
   ).trim()
 
   const parsedMin = parseFlexibleTimeToMinutes(
@@ -938,7 +1047,6 @@ async function saveShiftControl() {
   })
   shiftRules.value = Array.from(nextRuleMap.values())
 
-  // Only update global shiftConfig if no specific section was targeted or it matches default board flow
   const hasSpecificSection = normalizedSlots.some((s) => Boolean(s.section))
   const nextSlots = buildShiftSlotsFromStartPlus80Min(
     cleanStartHHMM,
@@ -953,26 +1061,28 @@ async function saveShiftControl() {
 
   const nextConfig = hasSpecificSection
     ? {
-        ...shiftConfig.value,
-        submissionDate: savedDateKey,
-        date: savedDateKey
-      }
+      ...shiftConfig.value,
+      submissionDate: savedDateKey,
+      date: savedDateKey,
+      sameTargetToShiftClose: Boolean(shiftDraft.value.sameTargetToShiftClose)
+    }
     : {
-        ...shiftConfig.value,
-        id: recordId,
-        Shift: cleanShift,
-        shiftName: cleanShift,
-        Shift_Start_time: firstSlotStartRaw,
-        startTime: firstSlotStartRaw,
-        endTime: cleanEnd,
-        durationHours: hrs,
-        submissionDate: savedDateKey,
-        date: savedDateKey,
-        create_at: createdAtIso,
-        autoAlignActiveHour: Boolean(shiftDraft.value.autoAlignActiveHour),
-        recalcHourlyTargets: Boolean(shiftDraft.value.recalcHourlyTargets),
-        slots: nextSlots
-      }
+      ...shiftConfig.value,
+      id: recordId,
+      Shift: cleanShift,
+      shiftName: cleanShift,
+      Shift_Start_time: firstSlotStartRaw,
+      startTime: firstSlotStartRaw,
+      endTime: cleanEnd,
+      durationHours: hrs,
+      submissionDate: savedDateKey,
+      date: savedDateKey,
+      create_at: createdAtIso,
+      autoAlignActiveHour: Boolean(shiftDraft.value.autoAlignActiveHour),
+      recalcHourlyTargets: Boolean(shiftDraft.value.recalcHourlyTargets),
+      sameTargetToShiftClose: Boolean(shiftDraft.value.sameTargetToShiftClose),
+      slots: nextSlots
+    }
 
   shiftConfig.value = nextConfig
   persistShiftConfig(nextConfig)
@@ -1094,30 +1204,29 @@ function normalizeNptProblems(
 }
 
 function buildHourlyRows(
-  dailyTarget,
+  hourlyTargetFallback,
   activeHourIndex = 6,
   lineIndex = 0,
   lineConfig = {}
 ) {
   const slots = BASE_HOURS.value
-  const hasEfficiencyInputs =
-    lineConfig &&
-    (lineConfig.smv !== undefined ||
-      lineConfig.targetEfficiency !== undefined ||
-      lineConfig.operators !== undefined ||
-      lineConfig.helpers !== undefined)
+  const holdSameToClose = Boolean(shiftConfig.value?.sameTargetToShiftClose)
+  const explicitHourly = Math.max(
+    0,
+    Math.round(Number(lineConfig?.hourlyTarget ?? lineConfig?.Hourly_Target ?? hourlyTargetFallback) || 0)
+  )
 
   return slots.map((slot, idx) => {
-    const slotMins = getSlotMinutes(slot, idx === 0 ? FIRST_SLOT_OFFSET_MINUTES : 60)
-    const target = hasEfficiencyInputs
-      ? calcSlotTargetFromEfficiency(
-          lineConfig.operators ?? 32,
-          lineConfig.helpers ?? 6,
-          lineConfig.smv ?? 14.0,
-          lineConfig.targetEfficiency ?? 75,
-          slotMins
+    const target =
+      explicitHourly > 0
+        ? explicitHourly
+        : resolveSlotTarget(
+          lineConfig,
+          slot,
+          idx,
+          hourlyTargetFallback,
+          holdSameToClose
         )
-      : Math.round((Number(dailyTarget) || 0) * (Number(slot.ratio) || 1 / slots.length))
 
     let actual = 0
     if (idx < activeHourIndex) {
@@ -1172,21 +1281,21 @@ function normalizeLineRows(rawRows, lineIndex = 0) {
 
 function aggregateProblemsFromRows(hourlyRows) {
   const map = {}
-  ;(hourlyRows || []).forEach((r, idx) => {
-    const mins = Math.max(0, Number(r.downtimeMin) || 0)
-    if (mins <= 0) return
-    const items = normalizeNptProblems(
-      r.nptProblems,
-      mins,
-      NPT_PROBLEM_TYPES[idx % NPT_PROBLEM_TYPES.length],
-      0,
-      idx
-    )
-    items.forEach((entry) => {
-      const key = entry.problem || 'MACHINE PROBLEM'
-      map[key] = (map[key] || 0) + (Number(entry.minutes) || 0)
+    ; (hourlyRows || []).forEach((r, idx) => {
+      const mins = Math.max(0, Number(r.downtimeMin) || 0)
+      if (mins <= 0) return
+      const items = normalizeNptProblems(
+        r.nptProblems,
+        mins,
+        NPT_PROBLEM_TYPES[idx % NPT_PROBLEM_TYPES.length],
+        0,
+        idx
+      )
+      items.forEach((entry) => {
+        const key = entry.problem || 'MACHINE PROBLEM'
+        map[key] = (map[key] || 0) + (Number(entry.minutes) || 0)
+      })
     })
-  })
   return Object.entries(map)
     .map(([problem, minutes]) => ({ problem, minutes }))
     .sort((a, b) => b.minutes - a.minutes)
@@ -1195,7 +1304,7 @@ function aggregateProblemsFromRows(hourlyRows) {
 function mergeProblemSummaries(summaries) {
   const map = {}
   summaries.forEach((list) => {
-    ;(list || []).forEach((item) => {
+    ; (list || []).forEach((item) => {
       const key = item.problem || 'MACHINE PROBLEM'
       map[key] = (map[key] || 0) + (Number(item.minutes) || 0)
     })
@@ -1215,11 +1324,13 @@ function buildDefaultFallbackLines(totalLines = 33) {
     const operators = 32
     const helpers = 6
     const targetEfficiency = 75
-    const hourlyRows = buildHourlyRows(0, 6, idx, {
+    const hourlyTarget = calcHourlyTargetFromEfficiency(operators, helpers, smv, targetEfficiency)
+    const hourlyRows = buildHourlyRows(hourlyTarget, 6, idx, {
       smv,
       operators,
       helpers,
-      targetEfficiency
+      targetEfficiency,
+      hourlyTarget
     })
     const computedDailyTarget = hourlyRows.reduce((s, r) => s + (Number(r.target) || 0), 0)
 
@@ -1240,11 +1351,15 @@ function buildDefaultFallbackLines(totalLines = 33) {
       smv,
       operators,
       helpers,
-      dailyTarget: computedDailyTarget || 1400,
+      hourlyTarget,
+      Hourly_Target: hourlyTarget,
+      dailyTarget:
+        computedDailyTarget ||
+        calcDailyTargetFromHourly(hourlyTarget, shiftConfig.value.durationHours),
       targetEfficiency,
       maxLineGap: 60,
       firstMachineTotal: 0,
-      activeHourIndex: 6,
+      activeHourIndex: 0,
       hourlyRows
     }
   })
@@ -1284,7 +1399,6 @@ const searchQuery = ref('')
 const isLiveSimulating = ref(false)
 const isSyncingGas = ref(false)
 const toastMessage = ref('')
-const lastUpdated = ref(new Date().toLocaleTimeString())
 const liveClock = ref(new Date().toLocaleTimeString())
 let simTimer = null
 let toastTimer = null
@@ -1297,14 +1411,13 @@ const excelGridRef = ref(null)
 const popupDraft = ref({
   unit: 'Unit-1',
   date: toDateKey(new Date()),
-  recalcHourlyTargets: false,
+  recalcHourlyTargets: true,
   lines: []
 })
 
+// QR Entry State (Step 1: Scan QR with auto-started camera -> Step 2: Option -> Step 3: Qty & Save)
 const isQrModalOpen = ref(false)
 const selectedQrOption = ref('')
-const isOutputEntered = ref(false)
-const isScanStepVisible = ref(false)
 const qrScanInput = ref('')
 const scannedQrCode = ref('')
 const scannedLineLabel = ref('')
@@ -1328,6 +1441,16 @@ const qrEntryOut = ref({
   station: ''
 })
 
+const anyModalOpen = computed(
+  () => isShiftModalOpen.value || isPopupOpen.value || isQrModalOpen.value
+)
+
+watch(anyModalOpen, (open) => {
+  if (typeof document !== 'undefined') {
+    document.body.style.overflow = open ? 'hidden' : ''
+  }
+})
+
 const hasValidOutputEntry = computed(() => {
   if (!selectedQrOption.value) return false
   if (selectedQrOption.value === 'QC_PASS') {
@@ -1349,7 +1472,9 @@ async function parseJsonSafely(res) {
   try {
     return JSON.parse(text)
   } catch (_) {
-    throw new Error(text ? `Invalid JSON response: ${text.slice(0, 120)}` : 'Empty response from server')
+    throw new Error(
+      text ? `Invalid JSON response: ${text.slice(0, 120)}` : 'Empty response from server'
+    )
   }
 }
 
@@ -1364,20 +1489,19 @@ function normalizeLineIdFromLabel(label, fallbackIdx = 0) {
 function mapSheetRowToLine(rawRow, fallbackIdx = 0, existingLine = null) {
   const unitName = String(
     rawRow?.Unit ??
-      rawRow?.unit ??
-      rawRow?.unitName ??
-      existingLine?.unit ??
-      getUnitForLineIndex(fallbackIdx)
+    rawRow?.unit ??
+    rawRow?.unitName ??
+    existingLine?.unit ??
+    getUnitForLineIndex(fallbackIdx)
   ).trim()
 
   const lineLabel = String(
     rawRow?.Line_No ??
-      rawRow?.line_no ??
-      rawRow?.lineNo ??
-      rawRow?.lineName ??
-      rawRow?.Line ??
-      existingLine?.lineName ??
-      `Line-${fallbackIdx + 1}`
+    rawRow?.line_no ??
+    rawRow?.lineName ??
+    rawRow?.Line ??
+    existingLine?.lineName ??
+    `Line-${fallbackIdx + 1}`
   ).trim()
 
   const id = String(
@@ -1385,7 +1509,12 @@ function mapSheetRowToLine(rawRow, fallbackIdx = 0, existingLine = null) {
   ).trim()
 
   const styleNo = String(
-    rawRow?.styleNo ?? rawRow?.style_no ?? rawRow?.Style_no ?? rawRow?.Style ?? existingLine?.styleNo ?? ''
+    rawRow?.styleNo ??
+    rawRow?.style_no ??
+    rawRow?.Style_no ??
+    rawRow?.Style ??
+    existingLine?.styleNo ??
+    ''
   ).trim()
 
   const smv = Number(rawRow?.smv ?? rawRow?.SMV ?? existingLine?.smv ?? 14.0) || 14.0
@@ -1396,36 +1525,49 @@ function mapSheetRowToLine(rawRow, fallbackIdx = 0, existingLine = null) {
   const targetEfficiency =
     Number(
       rawRow?.targetEfficiency ??
-        rawRow?.Target_Efficiency ??
-        rawRow?.target_efficiency ??
-        existingLine?.targetEfficiency ??
-        75
+      rawRow?.Target_Efficiency ??
+      rawRow?.target_efficiency ??
+      existingLine?.targetEfficiency ??
+      75
     ) || 75
 
   const activeHourIndex =
     Number(rawRow?.activeHourIndex ?? existingLine?.activeHourIndex ?? 6) || 6
+
+  const defaultHourlyTarget = calcHourlyTargetFromEfficiency(
+    operators,
+    helpers,
+    smv,
+    targetEfficiency
+  )
+  const hourlyTarget =
+    Number(
+      rawRow?.hourlyTarget ??
+      rawRow?.Hourly_Target ??
+      existingLine?.hourlyTarget ??
+      defaultHourlyTarget
+    ) || defaultHourlyTarget
 
   const hourlyRows =
     Array.isArray(rawRow?.hourlyRows) && rawRow.hourlyRows.length > 0
       ? normalizeLineRows(rawRow.hourlyRows, fallbackIdx)
       : existingLine?.hourlyRows?.length
         ? normalizeLineRows(existingLine.hourlyRows, fallbackIdx)
-        : buildHourlyRows(0, activeHourIndex, fallbackIdx, {
-            smv,
-            operators,
-            helpers,
-            targetEfficiency
-          })
+        : buildHourlyRows(hourlyTarget, activeHourIndex, fallbackIdx, {
+          smv,
+          operators,
+          helpers,
+          targetEfficiency,
+          hourlyTarget
+        })
 
   const computedDailyTarget = hourlyRows.reduce((s, r) => s + (Number(r.target) || 0), 0)
   const dailyTarget =
     Number(
       rawRow?.dailyTarget ??
-        rawRow?.Daily_Target ??
-        rawRow?.target ??
-        existingLine?.dailyTarget ??
-        computedDailyTarget
-    ) || computedDailyTarget || 1400
+      existingLine?.dailyTarget ??
+      computedDailyTarget
+    ) || computedDailyTarget || 0
 
   const actualSum = hourlyRows.reduce((s, r) => s + (Number(r.actual) || 0), 0)
 
@@ -1439,15 +1581,15 @@ function mapSheetRowToLine(rawRow, fallbackIdx = 0, existingLine = null) {
     ).trim(),
     Shift_Start_time: String(
       rawRow?.Shift_Start_time ??
-        existingLine?.Shift_Start_time ??
-        shiftConfig.value.Shift_Start_time
+      existingLine?.Shift_Start_time ??
+      shiftConfig.value.Shift_Start_time
     ).trim(),
     submissionDate: toDateKey(
       rawRow?.submissionDate ??
-        rawRow?.Setup_Date ??
-        rawRow?.date ??
-        existingLine?.submissionDate ??
-        submissionDate.value
+      rawRow?.Setup_Date ??
+      rawRow?.date ??
+      existingLine?.submissionDate ??
+      submissionDate.value
     ),
     lineName: lineLabel,
     isActive:
@@ -1460,25 +1602,27 @@ function mapSheetRowToLine(rawRow, fallbackIdx = 0, existingLine = null) {
     styleNo,
     itemName: String(
       rawRow?.itemName ??
-        rawRow?.Item_name ??
-        rawRow?.Item_Name ??
-        rawRow?.item ??
-        existingLine?.itemName ??
-        inferItemName(styleNo)
+      rawRow?.Item_name ??
+      rawRow?.Item_Name ??
+      rawRow?.item ??
+      existingLine?.itemName ??
+      inferItemName(styleNo)
     ).trim(),
     modelNo: String(
       rawRow?.modelNo ?? rawRow?.Model_No ?? existingLine?.modelNo ?? 'MOD-ALPHA-V2'
     ).trim(),
     buyer: String(
       rawRow?.buyer ??
-        rawRow?.Buyer ??
-        rawRow?.Factory_Name ??
-        existingLine?.buyer ??
-        BUYERS[fallbackIdx % BUYERS.length]
+      rawRow?.Buyer ??
+      rawRow?.Factory_Name ??
+      existingLine?.buyer ??
+      BUYERS[fallbackIdx % BUYERS.length]
     ).trim(),
     smv,
     operators,
     helpers,
+    hourlyTarget,
+    Hourly_Target: hourlyTarget,
     dailyTarget,
     targetEfficiency,
     maxLineGap: Number(rawRow?.maxLineGap ?? existingLine?.maxLineGap ?? 60) || 60,
@@ -1553,14 +1697,14 @@ function extractItemNameFromRow(row) {
   if (!row || typeof row !== 'object') return ''
   return String(
     row.Item_name ??
-      row.Item_Name ??
-      row.itemName ??
-      row.item_name ??
-      row.Item ??
-      row.item ??
-      row.Name ??
-      row.name ??
-      ''
+    row.Item_Name ??
+    row.itemName ??
+    row.item_name ??
+    row.Item ??
+    row.item ??
+    row.Name ??
+    row.name ??
+    ''
   ).trim()
 }
 
@@ -1623,7 +1767,7 @@ async function postLineSettingBulkSave({
   unit,
   date,
   factoryName = DEFAULT_FACTORY_NAME,
-  recalcHourlyTargets = false,
+  recalcHourlyTargets = true,
   lines = []
 }) {
   if (BACKEND_URL) {
@@ -1740,20 +1884,31 @@ const unitOptions = computed(() => {
 
 const lineDropdownOptions = computed(() => {
   const source = linesData.value.length > 0 ? linesData.value : buildDefaultFallbackLines(33)
-  return source.map((line, idx) => ({
-    id: line.id,
-    lineName: line.lineName || `Line-${idx + 1}`,
-    unit: line.unit || getUnitForLineIndex(idx),
-    poNo: line.poNo || '',
-    styleNo: line.styleNo || '',
-    itemName: line.itemName || itemOptions.value[0] || inferItemName(line.styleNo),
-    smv: Number(line.smv) || 14.0,
-    operators: Number(line.operators) || 32,
-    helpers: Number(line.helpers) || 6,
-    dailyTarget: Number(line.dailyTarget) || 1400,
-    targetEfficiency: Number(line.targetEfficiency) || 75,
-    isActive: line.isActive !== false
-  }))
+  return source.map((line, idx) => {
+    const smv = Number(line.smv) || 14.0
+    const operators = Number(line.operators) || 32
+    const helpers = Number(line.helpers) || 6
+    const targetEfficiency = Number(line.targetEfficiency) || 75
+    const hourlyTarget =
+      Number(line.hourlyTarget ?? line.Hourly_Target) ||
+      calcHourlyTargetFromEfficiency(operators, helpers, smv, targetEfficiency)
+
+    return {
+      id: line.id,
+      lineName: line.lineName || `Line-${idx + 1}`,
+      unit: line.unit || getUnitForLineIndex(idx),
+      poNo: line.poNo || '',
+      styleNo: line.styleNo || '',
+      itemName: line.itemName || itemOptions.value[0] || inferItemName(line.styleNo),
+      smv,
+      operators,
+      helpers,
+      hourlyTarget,
+      dailyTarget: Number(line.dailyTarget) || 0,
+      targetEfficiency,
+      isActive: line.isActive !== false
+    }
+  })
 })
 
 const popupUnitLineChoices = computed(() => {
@@ -1822,18 +1977,26 @@ function createBlankUnitLineRow(unitName, lineName = '') {
   const operators = 32
   const helpers = 6
   const targetEfficiency = 75
-  const initialDailyTarget = BASE_HOURS.value.reduce(
-    (sum, slot, idx) =>
-      sum +
-      calcSlotTargetFromEfficiency(
-        operators,
-        helpers,
-        smv,
-        targetEfficiency,
-        getSlotMinutes(slot, idx === 0 ? FIRST_SLOT_OFFSET_MINUTES : 60)
-      ),
-    0
-  )
+  const hourlyTarget = calcHourlyTargetFromEfficiency(operators, helpers, smv, targetEfficiency)
+  const holdSameToClose = Boolean(shiftConfig.value?.sameTargetToShiftClose)
+  const slots = BASE_HOURS.value
+
+  const dailyTarget = holdSameToClose
+    ? calcDailyTargetFromHourly(hourlyTarget, shiftConfig.value?.durationHours)
+    : hourlyTarget > 0
+      ? hourlyTarget * slots.length
+      : slots.reduce(
+        (sum, slot, idx) =>
+          sum +
+          resolveSlotTarget(
+            { operators, helpers, smv, targetEfficiency, hourlyTarget },
+            slot,
+            idx,
+            hourlyTarget,
+            false
+          ),
+        0
+      )
 
   return {
     rowUid: `xl-row-${suffix}`,
@@ -1847,7 +2010,9 @@ function createBlankUnitLineRow(unitName, lineName = '') {
     operators,
     helpers,
     targetEfficiency,
-    dailyTarget: initialDailyTarget || 1400,
+    hourlyTarget,
+    dailyTarget:
+      dailyTarget || calcDailyTargetFromHourly(hourlyTarget, shiftConfig.value?.durationHours),
     isNewRow: true
   }
 }
@@ -1864,20 +2029,22 @@ function ensureTrailingRowOnAdded(rowIdx) {
 
 function onPopupEfficiencyInputsChange(row) {
   if (!row || !popupDraft.value.recalcHourlyTargets) return
-  const slots = BASE_HOURS.value
-  const total = slots.reduce(
-    (sum, slot, idx) =>
-      sum +
-      calcSlotTargetFromEfficiency(
-        row.operators,
-        row.helpers,
-        row.smv,
-        row.targetEfficiency,
-        getSlotMinutes(slot, idx === 0 ? FIRST_SLOT_OFFSET_MINUTES : 60)
-      ),
-    0
+  row.hourlyTarget = calcHourlyTargetFromEfficiency(
+    row.operators,
+    row.helpers,
+    row.smv,
+    row.targetEfficiency
   )
-  row.dailyTarget = total
+  const slots = BASE_HOURS.value
+  row.dailyTarget = row.hourlyTarget * slots.length
+}
+
+function onPopupHourlyTargetManualChange(row) {
+  if (!row) return
+  const cleanHourly = Math.max(0, Math.round(Number(row.hourlyTarget) || 0))
+  row.hourlyTarget = cleanHourly
+  const slots = BASE_HOURS.value
+  row.dailyTarget = cleanHourly * slots.length
 }
 
 function onGridLineDropdownChange(rowIdx, pickedLineId) {
@@ -1902,7 +2069,8 @@ function onGridLineDropdownChange(rowIdx, pickedLineId) {
   row.operators = matched.operators
   row.helpers = matched.helpers
   row.targetEfficiency = matched.targetEfficiency
-  row.dailyTarget = matched.dailyTarget
+  row.hourlyTarget = matched.hourlyTarget
+  row.dailyTarget = matched.hourlyTarget * BASE_HOURS.value.length
 
   ensureTrailingRowOnAdded(rowIdx)
 }
@@ -1946,7 +2114,8 @@ function handleExcelGridKeydown(e, rowIdx, colIdx) {
   } else if (key === 'ArrowRight') {
     const input = e.target
     if (input.tagName === 'INPUT' && input.type === 'text') {
-      const atEnd = input.selectionStart === input.value.length && input.selectionEnd === input.value.length
+      const atEnd =
+        input.selectionStart === input.value.length && input.selectionEnd === input.value.length
       if (!atEnd) return
     }
     e.preventDefault()
@@ -2022,9 +2191,9 @@ function isRowPopulated(row) {
   if (!row) return false
   return Boolean(
     String(row.lineId || '').trim() ||
-      String(row.lineName || '').trim() ||
-      String(row.poNo || '').trim() ||
-      String(row.styleNo || '').trim()
+    String(row.lineName || '').trim() ||
+    String(row.poNo || '').trim() ||
+    String(row.styleNo || '').trim()
   )
 }
 
@@ -2032,17 +2201,19 @@ const popupTotals = computed(() => {
   const rows = (popupDraft.value.lines || []).filter(isRowPopulated)
   const operators = rows.reduce((s, r) => s + (Number(r.operators) || 0), 0)
   const helpers = rows.reduce((s, r) => s + (Number(r.helpers) || 0), 0)
+  const hourlyTarget = rows.reduce((s, r) => s + (Number(r.hourlyTarget) || 0), 0)
   const dailyTarget = rows.reduce((s, r) => s + (Number(r.dailyTarget) || 0), 0)
   const avgTargetEff = rows.length
     ? (
-        rows.reduce((s, r) => s + (Number(r.targetEfficiency) || 75), 0) / rows.length
-      ).toFixed(1)
+      rows.reduce((s, r) => s + (Number(r.targetEfficiency) || 75), 0) / rows.length
+    ).toFixed(1)
     : '75.0'
   return {
     totalLines: rows.length,
     operators,
     helpers,
     manpower: operators + helpers,
+    hourlyTarget,
     dailyTarget,
     avgTargetEff
   }
@@ -2063,8 +2234,7 @@ async function saveLinePopup() {
   const slots = BASE_HOURS.value
 
   populatedRows.forEach((draftRow, rowIdx) => {
-    const cleanLineName =
-      String(draftRow.lineName || '').trim() || `Line-${rowIdx + 1}`
+    const cleanLineName = String(draftRow.lineName || '').trim() || `Line-${rowIdx + 1}`
     const cleanPo = String(draftRow.poNo || '').trim()
     const cleanStyle = String(draftRow.styleNo || '').trim()
     const cleanItemName =
@@ -2073,29 +2243,37 @@ async function saveLinePopup() {
     const cleanOperators = Math.max(0, Math.round(Number(draftRow.operators) || 0))
     const cleanHelpers = Math.max(0, Math.round(Number(draftRow.helpers) || 0))
     const cleanTargetEff = Math.max(1, Math.min(100, Number(draftRow.targetEfficiency) || 75))
-    const effDailySum = slots.reduce(
-      (sum, slot, idx) =>
-        sum +
-        calcSlotTargetFromEfficiency(
-          cleanOperators,
-          cleanHelpers,
-          cleanSmv,
-          cleanTargetEff,
-          getSlotMinutes(slot, idx === 0 ? FIRST_SLOT_OFFSET_MINUTES : 60)
-        ),
-      0
-    )
-    const cleanTarget =
-      popupDraft.value.recalcHourlyTargets || !Number(draftRow.dailyTarget)
-        ? effDailySum
-        : Math.max(0, Math.round(Number(draftRow.dailyTarget) || 0))
 
+    const computedHourlyTarget = calcHourlyTargetFromEfficiency(
+      cleanOperators,
+      cleanHelpers,
+      cleanSmv,
+      cleanTargetEff
+    )
+    const cleanHourlyTarget =
+      popupDraft.value.recalcHourlyTargets || !Number(draftRow.hourlyTarget)
+        ? computedHourlyTarget
+        : Math.max(0, Math.round(Number(draftRow.hourlyTarget) || 0))
+
+    const rowSpec = {
+      operators: cleanOperators,
+      helpers: cleanHelpers,
+      smv: cleanSmv,
+      targetEfficiency: cleanTargetEff,
+      hourlyTarget: cleanHourlyTarget
+    }
+
+    const cleanTarget = cleanHourlyTarget * slots.length
+
+    // Match by lineId first, then scope name match to targetUnit so cross-unit lines don't collide
     let lineIdx = draftRow.lineId
       ? linesData.value.findIndex((l) => l.id === draftRow.lineId)
       : -1
     if (lineIdx < 0) {
       lineIdx = linesData.value.findIndex(
-        (l) => String(l.lineName || '').toLowerCase() === cleanLineName.toLowerCase()
+        (l) =>
+          String(l.unit || '').trim() === targetUnit &&
+          String(l.lineName || '').toLowerCase() === cleanLineName.toLowerCase()
       )
     }
 
@@ -2122,21 +2300,18 @@ async function saveLinePopup() {
         smv: cleanSmv,
         operators: cleanOperators,
         helpers: cleanHelpers,
+        hourlyTarget: cleanHourlyTarget,
+        Hourly_Target: cleanHourlyTarget,
         targetEfficiency: cleanTargetEff,
         dailyTarget: cleanTarget,
         maxLineGap: 60,
         firstMachineTotal: 0,
         activeHourIndex: Math.min(6, Math.max(0, slots.length - 1)),
         hourlyRows: buildHourlyRows(
-          cleanTarget,
+          cleanHourlyTarget,
           Math.min(6, Math.max(0, slots.length - 1)),
           globalIdx,
-          {
-            smv: cleanSmv,
-            operators: cleanOperators,
-            helpers: cleanHelpers,
-            targetEfficiency: cleanTargetEff
-          }
+          rowSpec
         )
       }
       linesData.value.push(line)
@@ -2154,27 +2329,18 @@ async function saveLinePopup() {
     line.smv = cleanSmv
     line.operators = cleanOperators
     line.helpers = cleanHelpers
+    line.hourlyTarget = cleanHourlyTarget
+    line.Hourly_Target = cleanHourlyTarget
     line.targetEfficiency = cleanTargetEff
     line.dailyTarget = cleanTarget
 
-    if (popupDraft.value.recalcHourlyTargets) {
-      let sumTargets = 0
-      line.hourlyRows.forEach((row, idx) => {
-        const slot = slots[idx] || {}
-        const slotMins = getSlotMinutes(slot, idx === 0 ? FIRST_SLOT_OFFSET_MINUTES : 60)
-        const nextTarget = calcSlotTargetFromEfficiency(
-          cleanOperators,
-          cleanHelpers,
-          cleanSmv,
-          cleanTargetEff,
-          slotMins
-        )
-        row.target = nextTarget
-        sumTargets += nextTarget
-      })
-      if (sumTargets > 0) {
-        line.dailyTarget = sumTargets
-      }
+    let sumTargets = 0
+    line.hourlyRows.forEach((row) => {
+      row.target = cleanHourlyTarget
+      sumTargets += row.target
+    })
+    if (sumTargets > 0) {
+      line.dailyTarget = sumTargets
     }
 
     updatedLines.push(JSON.parse(JSON.stringify(line)))
@@ -2194,7 +2360,7 @@ async function saveLinePopup() {
     })
     notify(
       bulkResult?.message ||
-        `${targetUnit} (${updatedLines.length} lines · ${targetDate}) saved`
+      `${targetUnit} (${updatedLines.length} lines · ${targetDate}) saved`
     )
     await sendToGasBackend(
       'syncBoardSnapshot',
@@ -2223,9 +2389,7 @@ async function stopQrCamera() {
         await scannerRef.stop()
       }
       await scannerRef.clear()
-    } catch (_) {
-      // Ignore cleanup errors if already stopped or still starting
-    }
+    } catch (_) { }
   }
 }
 
@@ -2234,7 +2398,7 @@ async function startQrCamera() {
   const currentSession = qrSessionCounter
   cameraError.value = ''
 
-  if (!isQrModalOpen.value || !isScanStepVisible.value) return
+  if (!isQrModalOpen.value) return
   if (!navigator?.mediaDevices?.getUserMedia) {
     cameraError.value = 'Camera API unavailable. Use HTTPS/localhost or type/scan manually.'
     return
@@ -2242,14 +2406,20 @@ async function startQrCamera() {
 
   await stopQrCamera()
   await nextTick()
-  if (currentSession !== qrSessionCounter || !isQrModalOpen.value || !isScanStepVisible.value) {
+  if (currentSession !== qrSessionCounter || !isQrModalOpen.value) {
     return
   }
 
   const boxSize = Math.max(160, Math.min(220, viewportWidth.value - 96))
 
   try {
-    const scanner = new Html5Qrcode('qr-camera-reader')
+    const qrModule = await import('html5-qrcode')
+    const ScannerCtor = qrModule?.Html5Qrcode
+    if (!ScannerCtor) {
+      cameraError.value = 'QR camera module not installed; use manual scan input.'
+      return
+    }
+    const scanner = new ScannerCtor('qr-camera-reader')
     html5QrScanner = scanner
     isCameraActive.value = true
 
@@ -2262,13 +2432,16 @@ async function startQrCamera() {
         await stopQrCamera()
         await confirmQrScan(decodedText)
       },
-      () => {
-        // Ignore per-frame scan misses while searching
-      }
+      () => { }
     )
 
-    if (currentSession !== qrSessionCounter || !isQrModalOpen.value || !isScanStepVisible.value) {
-      await stopQrCamera()
+    if (currentSession !== qrSessionCounter || !isQrModalOpen.value) {
+      try {
+        if (scanner.isScanning) await scanner.stop()
+        await scanner.clear()
+      } catch (_) { }
+      if (html5QrScanner === scanner) html5QrScanner = null
+      isCameraActive.value = false
     }
   } catch (err) {
     if (currentSession === qrSessionCounter) {
@@ -2278,46 +2451,35 @@ async function startQrCamera() {
   }
 }
 
-async function resetQrFlowState(keepOption = false) {
+async function resetQrFlowState() {
   qrSessionCounter += 1
   await stopQrCamera()
   cameraError.value = ''
-  isScanStepVisible.value = false
-  isOutputEntered.value = false
   qrScanInput.value = ''
   scannedQrCode.value = ''
   scannedLineLabel.value = ''
   scannedAtTime.value = ''
   scannedAtIso.value = ''
   isQrScanned.value = false
-  qrScanFeedback.value = ''
-
-  if (!keepOption) {
-    selectedQrOption.value = ''
-    qrEntryOut.value.qty = null
-    qrEntryOut.value.qcPass = null
-    qrEntryOut.value.station = ''
-  } else if (selectedQrOption.value) {
-    const meta = QR_OPTIONS.find((o) => o.key === selectedQrOption.value)
-    isOutputEntered.value = true
-    qrEntryOut.value.qty = null
-    qrEntryOut.value.qcPass = null
-    qrEntryOut.value.station = meta?.defaultStation || ''
-    qrScanFeedback.value = `Enter ${meta?.label} output quantity, then click "Scan QR →".`
-  }
+  selectedQrOption.value = ''
+  qrEntryOut.value.qty = null
+  qrEntryOut.value.qcPass = null
+  qrEntryOut.value.station = ''
+  qrScanFeedback.value = 'Step 1: Camera started — scan a QR code.'
 }
 
 async function openQrEntryPopup() {
   const defaultLine = !isAllLines.value
     ? currentLine.value
     : linesInSelectedUnit.value[0] || linesData.value[0]
+  const refTime = lastScanDateRef.value || nowDateRef.value
   const matchedSlotIdx = findSlotIndexForScanTime(
-    new Date(),
+    refTime,
     shiftConfig.value.Shift_Start_time || shiftConfig.value.startTime,
     BASE_HOURS.value
   )
 
-  await resetQrFlowState(false)
+  await resetQrFlowState()
   qrEntryOut.value = {
     lineId: defaultLine?.id || 'line-1',
     hourIndex: matchedSlotIdx,
@@ -2327,65 +2489,31 @@ async function openQrEntryPopup() {
     station: ''
   }
   isQrModalOpen.value = true
-}
 
-async function closeQrEntryPopup() {
-  qrSessionCounter += 1
-  isQrModalOpen.value = false
-  await resetQrFlowState(false)
-}
-
-async function onQrOptionDropdownChange(optionKey) {
-  qrSessionCounter += 1
-  await stopQrCamera()
-  cameraError.value = ''
-  selectedQrOption.value = optionKey
-  isScanStepVisible.value = false
-  isQrScanned.value = false
-  scannedQrCode.value = ''
-  scannedLineLabel.value = ''
-  scannedAtTime.value = ''
-  scannedAtIso.value = ''
-  qrScanInput.value = ''
-  qrEntryOut.value.qty = null
-  qrEntryOut.value.qcPass = null
-
-  const meta = QR_OPTIONS.find((o) => o.key === optionKey)
-  qrEntryOut.value.station = meta?.defaultStation || ''
-  isOutputEntered.value = Boolean(optionKey)
-  qrScanFeedback.value = optionKey
-    ? `Enter ${meta?.label} output quantity, then click "Scan QR →".`
-    : ''
-}
-
-async function handleOutputEntryChange() {
-  if (!selectedQrOption.value) return
-  if (!hasValidOutputEntry.value) {
-    qrSessionCounter += 1
-    isScanStepVisible.value = false
-    await stopQrCamera()
-  }
-}
-
-async function openScanAfterOutput() {
-  if (!selectedQrOption.value) {
-    qrScanFeedback.value = 'Please select an option first.'
-    return
-  }
-  if (!hasValidOutputEntry.value) {
-    qrScanFeedback.value = 'Please enter a valid output quantity (greater than 0) first.'
-    return
-  }
-
-  isScanStepVisible.value = true
-  isQrScanned.value = false
-  qrScanFeedback.value = `Output entered. Scan QR code now for ${activeOptionMeta.value?.label}.`
   await nextTick()
   if (!isQrModalOpen.value) return
   if (displayMode.value === 'desktop' || displayMode.value === 'ultrawide') {
     qrScannerInputRef.value?.focus()
   }
   await startQrCamera()
+}
+
+async function closeQrEntryPopup() {
+  qrSessionCounter += 1
+  isQrModalOpen.value = false
+  await resetQrFlowState()
+}
+
+function onQrOptionDropdownChange(optionKey) {
+  selectedQrOption.value = optionKey
+  qrEntryOut.value.qty = null
+  qrEntryOut.value.qcPass = null
+
+  const meta = QR_OPTIONS.find((o) => o.key === optionKey)
+  qrEntryOut.value.station = meta?.defaultStation || ''
+  qrScanFeedback.value = optionKey
+    ? `Step 2 selected: ${meta?.label}. Step 3: Enter quantity and click "Save Entry".`
+    : 'Step 2: Select a QR code option.'
 }
 
 function parseQrPayload(rawText) {
@@ -2411,14 +2539,6 @@ function parseQrPayload(rawText) {
 
 async function confirmQrScan(overrideCode = '') {
   if (isProcessingQrScan) return
-  if (!selectedQrOption.value) {
-    qrScanFeedback.value = 'Please select an option first.'
-    return
-  }
-  if (!hasValidOutputEntry.value) {
-    qrScanFeedback.value = 'Enter output quantity before scanning.'
-    return
-  }
 
   const rawCode = String(overrideCode || qrScanInput.value || '').trim()
   if (!rawCode) {
@@ -2433,6 +2553,8 @@ async function confirmQrScan(overrideCode = '') {
     }
 
     const scanDate = new Date()
+    nowDateRef.value = scanDate
+    lastScanDateRef.value = scanDate
     const scanTimeStr = scanDate.toLocaleTimeString()
     const scanIsoStr = scanDate.toISOString()
 
@@ -2456,11 +2578,35 @@ async function confirmQrScan(overrideCode = '') {
     const targetLineObj =
       linesData.value.find((l) => l.id === qrEntryOut.value.lineId) || linesData.value[0]
     scannedLineLabel.value = targetLineObj?.lineName || qrEntryOut.value.lineId
+    qrScanInput.value = ''
 
-    await insertScannedQrRecord(scanTimeStr, scanIsoStr)
-    if (isQrModalOpen.value) {
-      qrScanInput.value = ''
-    }
+    selectedQrOption.value = ''
+    qrEntryOut.value.qty = null
+    qrEntryOut.value.qcPass = null
+
+    qrScanFeedback.value = `Step 1 complete: Scanned "${scannedQrCode.value}" (${scannedLineLabel.value}) at ${scanTimeStr}. Step 2: Select an option.`
+  } finally {
+    isProcessingQrScan = false
+  }
+}
+
+async function submitScannedQrEntry() {
+  if (!isQrScanned.value) {
+    qrScanFeedback.value = 'Step 1: Please scan a QR code first.'
+    return
+  }
+  if (!selectedQrOption.value) {
+    qrScanFeedback.value = 'Step 2: Please select an option.'
+    return
+  }
+  if (!hasValidOutputEntry.value) {
+    qrScanFeedback.value = 'Step 3: Please enter a valid quantity (greater than 0).'
+    return
+  }
+
+  isProcessingQrScan = true
+  try {
+    await insertScannedQrRecord(scannedAtTime.value, scannedAtIso.value)
   } finally {
     isProcessingQrScan = false
   }
@@ -2494,18 +2640,18 @@ async function insertScannedQrRecord(scanTimeStr, scanIsoStr) {
   let historyBadge = ''
 
   if (selectedQrOption.value === 'FIRST_MC') {
-    const lineActual = line.hourlyRows.reduce((s, r) => s + r.actual, 0)
-    line.firstMachineTotal = Math.max(lineActual, line.firstMachineTotal + qty)
+    const lineActual = line.hourlyRows.reduce((s, r) => s + (Number(r.actual) || 0), 0)
+    line.firstMachineTotal = Math.max(lineActual, (Number(line.firstMachineTotal) || 0) + qty)
     logSummary = `1st M/C +${qty} pcs on ${resolvedLineName} (${row.hour}) · Scanned at ${scanTimeStr}`
     historyBadge = `+${qty} 1st M/C`
   } else if (selectedQrOption.value === 'LAST_MC') {
-    row.actual += qty
+    row.actual = (Number(row.actual) || 0) + qty
     row.dhu = dhuVal
     const nextQcDelta = calcHourQcPass(qty, dhuVal)
     row.qcPass = Math.min(row.actual, (Number(row.qcPass) || 0) + nextQcDelta)
     line.firstMachineTotal = Math.max(
-      line.firstMachineTotal,
-      line.hourlyRows.reduce((s, r) => s + r.actual, 0)
+      Number(line.firstMachineTotal) || 0,
+      line.hourlyRows.reduce((s, r) => s + (Number(r.actual) || 0), 0)
     )
     logSummary = `Last M/C +${qty} pcs (+${nextQcDelta} QC) on ${resolvedLineName} (${row.hour}) · Scanned at ${scanTimeStr}`
     historyBadge = `+${qty} Out / +${nextQcDelta} QC`
@@ -2517,15 +2663,15 @@ async function insertScannedQrRecord(scanTimeStr, scanIsoStr) {
     }
     row.qcPass = nextQcTotal
     line.firstMachineTotal = Math.max(
-      line.firstMachineTotal,
-      line.hourlyRows.reduce((s, r) => s + r.actual, 0)
+      Number(line.firstMachineTotal) || 0,
+      line.hourlyRows.reduce((s, r) => s + (Number(r.actual) || 0), 0)
     )
     logSummary = `QC Pass +${qcAdd} pcs on ${resolvedLineName} (${row.hour}) · Scanned at ${scanTimeStr}`
     historyBadge = `+${qcAdd} QC Pass`
   }
 
   lastUpdated.value = scanTimeStr
-  qrScanFeedback.value = `Slot ${idx + 1} (${row.hour}) · "${scannedQrCode.value}" · Line: ${resolvedLineName} · Scan Time: ${scanTimeStr} (${historyBadge}).`
+  qrScanFeedback.value = `Saved (${historyBadge}) · Slot ${idx + 1} (${row.hour}) · "${scannedQrCode.value}" · Line: ${resolvedLineName} · Scan Time: ${scanTimeStr}.`
 
   qrScanHistory.value.unshift({
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -2577,7 +2723,7 @@ function syncHourlyRowToGas(line, rowIndex) {
 }
 
 function onHourlyActualChange(line, rowIndex) {
-  const row = line.hourlyRows[rowIndex]
+  const row = line?.hourlyRows?.[rowIndex]
   if (!row) return
   const cleanActual = Math.max(0, Math.round(Number(row.actual) || 0))
   row.actual = cleanActual
@@ -2586,22 +2732,28 @@ function onHourlyActualChange(line, rowIndex) {
   } else if ((Number(row.qcPass) || 0) > cleanActual) {
     row.qcPass = cleanActual
   }
-  lastUpdated.value = new Date().toLocaleTimeString()
+  const scanNow = new Date()
+  nowDateRef.value = scanNow
+  lastScanDateRef.value = scanNow
+  lastUpdated.value = scanNow.toLocaleTimeString()
   syncHourlyRowToGas(line, rowIndex)
 }
 
 function onHourlyQcPassChange(line, rowIndex) {
-  const row = line.hourlyRows[rowIndex]
+  const row = line?.hourlyRows?.[rowIndex]
   if (!row) return
   const cleanActual = Math.max(0, Math.round(Number(row.actual) || 0))
   const cleanQc = Math.min(cleanActual, Math.max(0, Math.round(Number(row.qcPass) || 0)))
   row.qcPass = cleanQc
-  lastUpdated.value = new Date().toLocaleTimeString()
+  const scanNow = new Date()
+  nowDateRef.value = scanNow
+  lastScanDateRef.value = scanNow
+  lastUpdated.value = scanNow.toLocaleTimeString()
   syncHourlyRowToGas(line, rowIndex)
 }
 
 function onHourlyDowntimeChange(line, rowIndex) {
-  const row = line.hourlyRows[rowIndex]
+  const row = line?.hourlyRows?.[rowIndex]
   if (!row) return
   const cleanMins = Math.max(0, Number(row.downtimeMin) || 0)
   row.downtimeMin = cleanMins
@@ -2626,8 +2778,7 @@ function onHourlyDowntimeChange(line, rowIndex) {
       }
     }
   } else {
-    const probName =
-      NPT_PROBLEM_TYPES[(rowIndex + 1) % NPT_PROBLEM_TYPES.length]
+    const probName = NPT_PROBLEM_TYPES[(rowIndex + 1) % NPT_PROBLEM_TYPES.length]
     row.nptProblems = [{ problem: probName, minutes: cleanMins }]
   }
 
@@ -2655,9 +2806,19 @@ function computeLineMetrics(line, index = 0) {
   const isActive = line.isActive !== false
   const hourlyRows = Array.isArray(line.hourlyRows) ? line.hourlyRows : []
   const smv = Number(line.smv) || 14.0
+  const hourlyTarget = Math.max(
+    0,
+    Math.round(
+      Number(line.hourlyTarget ?? line.Hourly_Target) || 0
+    )
+  )
   const hourlyRowsTargetSum = hourlyRows.reduce((sum, r) => sum + (Number(r.target) || 0), 0)
   const dailyTarget =
-    hourlyRowsTargetSum > 0 ? hourlyRowsTargetSum : Number(line.dailyTarget) || 0
+    hourlyTarget > 0
+      ? hourlyTarget * Math.max(1, hourlyRows.length || BASE_HOURS.value.length)
+      : hourlyRowsTargetSum > 0
+        ? hourlyRowsTargetSum
+        : Number(line.dailyTarget) || 0
 
   const {
     activeDateKey,
@@ -2669,18 +2830,24 @@ function computeLineMetrics(line, index = 0) {
     ruleSlots
   } = getLineShiftContext(line, submissionDate.value)
 
+  const slotsForCalc = ruleSlots.length ? ruleSlots : BASE_HOURS.value
+  const lastScanSlotIdx = getLastScanSlotIndex(
+    lastScanDateRef.value,
+    cleanRuleStart,
+    slotsForCalc
+  )
+
   const activeIdx =
     hourlyRows.length === 0
       ? 0
-      : matchedRule
-        ? Math.min(
+      : lastScanSlotIdx >= 0
+        ? Math.min(hourlyRows.length - 1, lastScanSlotIdx)
+        : matchedRule
+          ? Math.min(
             hourlyRows.length - 1,
-            findSlotIndexForScanTime(new Date(), cleanRuleStart, ruleSlots)
+            findSlotIndexForScanTime(nowDateRef.value, cleanRuleStart, ruleSlots)
           )
-        : Math.min(
-            Math.max(0, Number(line.activeHourIndex) || 0),
-            hourlyRows.length - 1
-          )
+          : Math.min(Math.max(0, Number(line.activeHourIndex) || 0), hourlyRows.length - 1)
 
   const totalActual = hourlyRows.reduce((sum, r) => sum + (Number(r.actual) || 0), 0)
   const totalQcPass = hourlyRows.reduce((sum, r) => {
@@ -2700,10 +2867,11 @@ function computeLineMetrics(line, index = 0) {
   const nptLossPcs = calcNptLossPcs(totalNptMin, smv)
 
   const elapsedTarget = isActive
-    ? hourlyRows.slice(0, activeIdx + 1).reduce((sum, r) => sum + (Number(r.target) || 0), 0)
+    ? calcTargetUpToLastScan(hourlyRows, hourlyTarget, lastScanSlotIdx)
     : 0
   const netVariance = totalActual - elapsedTarget
   const effectiveDailyTarget = isActive ? dailyTarget : 0
+  const effectiveHourlyTarget = isActive ? hourlyTarget : 0
 
   const activeOperators = isActive ? Number(line.operators) || 0 : 0
   const activeHelpers = isActive ? Number(line.helpers) || 0 : 0
@@ -2717,7 +2885,6 @@ function computeLineMetrics(line, index = 0) {
     ? Math.min(100, Math.round((totalActual / effectiveDailyTarget) * 100))
     : 0
 
-  const slotsForCalc = ruleSlots.length ? ruleSlots : BASE_HOURS.value
   const elapsedSlotMins = getElapsedSlotMinutes(slotsForCalc, activeIdx)
   const totalAvailableMins = elapsedSlotMins * totalManpower
   const totalEarnedMins = totalActual * smv
@@ -2738,9 +2905,12 @@ function computeLineMetrics(line, index = 0) {
   return {
     ...line,
     smv,
+    hourlyTarget,
+    effectiveHourlyTarget,
     dailyTarget,
     hourlyRows,
     activeHourIndex: activeIdx,
+    lastScanSlotIndex: lastScanSlotIdx,
     effectiveStartTime: effectiveStartLabel,
     effectiveDate: activeDateKey,
     matchedSection: matchedRule?.section || lineSection,
@@ -2832,6 +3002,7 @@ function buildUnitSubtotalRow(unitName, unitLines) {
   const nptProblemsSummary = mergeProblemSummaries(
     activeUnitLines.map((l) => l.nptProblemsSummary)
   )
+  const hourlyTargetSum = activeUnitLines.reduce((s, l) => s + l.effectiveHourlyTarget, 0)
   const dailyTargetSum = activeUnitLines.reduce((s, l) => s + l.effectiveDailyTarget, 0)
   const gapSum = unitLines.reduce((s, l) => s + l.machineGap, 0)
   const gapMinutesSum = unitLines.reduce((s, l) => s + l.gapMinutes, 0)
@@ -2856,11 +3027,11 @@ function buildUnitSubtotalRow(unitName, unitLines) {
     : 0
   const targetEffAvg = lineCount
     ? Number(
-        (
-          activeUnitLines.reduce((s, l) => s + (Number(l.targetEfficiency) || 75), 0) /
-          lineCount
-        ).toFixed(1)
-      )
+      (
+        activeUnitLines.reduce((s, l) => s + (Number(l.targetEfficiency) || 75), 0) /
+        lineCount
+      ).toFixed(1)
+    )
     : 75
 
   return {
@@ -2882,6 +3053,7 @@ function buildUnitSubtotalRow(unitName, unitLines) {
     nptLossPcs: nptLossPcsSum,
     nptProblemsSummary,
     isNptAlert: activeUnitLines.some((l) => l.isNptAlert),
+    hourlyTarget: hourlyTargetSum,
     dailyTarget: dailyTargetSum,
     completionPct,
     machineGap: gapSum,
@@ -2961,11 +3133,15 @@ const computedRows = computed(() => {
   if (!line || !currentLineMetrics.value) return []
   const manpower = currentLineMetrics.value.totalManpower
   const slots = BASE_HOURS.value
+  const lineHourlyTarget = currentLineMetrics.value.effectiveHourlyTarget
+  const scanSlotLimit = currentLineMetrics.value.lastScanSlotIndex
   let cumulativeTarget = 0
   let cumulativeActual = 0
   let cumulativeQcPass = 0
 
   return (line.hourlyRows || []).map((row, idx) => {
+    const cleanTarget =
+      lineHourlyTarget > 0 ? lineHourlyTarget : Math.max(0, Math.round(Number(row.target) || 0))
     const cleanActual = Math.max(0, Math.round(Number(row.actual) || 0))
     const cleanQcPass = Math.min(
       cleanActual,
@@ -2974,7 +3150,10 @@ const computedRows = computed(() => {
     const cleanDowntime = Math.max(0, Number(row.downtimeMin) || 0)
     const hourLastToQcVariance = Math.max(0, cleanActual - cleanQcPass)
 
-    cumulativeTarget += row.target
+    const countsTowardScanTarget = scanSlotLimit >= 0 && idx <= scanSlotLimit
+    if (countsTowardScanTarget) {
+      cumulativeTarget += cleanTarget
+    }
     cumulativeActual += cleanActual
     cumulativeQcPass += cleanQcPass
 
@@ -2987,7 +3166,7 @@ const computedRows = computed(() => {
     )
     const hourGap = Math.max(0, estFirstMachineHour - cleanActual)
 
-    const variance = cleanActual - row.target
+    const variance = cleanActual - (countsTowardScanTarget ? cleanTarget : 0)
     const slotMins = getSlotMinutes(slots[idx], idx === 0 ? FIRST_SLOT_OFFSET_MINUTES : 60)
     const availableMins = manpower * slotMins
     const earnedMins = cleanActual * line.smv
@@ -3000,11 +3179,12 @@ const computedRows = computed(() => {
     if (idx === currentLineMetrics.value.activeHourIndex) {
       status = 'active'
     } else if (cleanActual > 0 || idx < currentLineMetrics.value.activeHourIndex) {
-      status = cleanActual >= row.target ? 'on-target' : 'behind'
+      status = cleanActual >= cleanTarget ? 'on-target' : 'behind'
     }
 
     return {
       ...row,
+      target: cleanTarget,
       actual: cleanActual,
       qcPass: cleanQcPass,
       downtimeMin: cleanDowntime,
@@ -3083,6 +3263,12 @@ const totalGapMinutes = computed(() => {
   return scopedLineMetrics.value.reduce((sum, l) => sum + l.gapMinutes, 0)
 })
 
+const totalHourlyTarget = computed(() => {
+  if (!currentLineMetrics.value) return 0
+  if (!isAllLines.value) return currentLineMetrics.value.effectiveHourlyTarget
+  return activeScopedMetrics.value.reduce((sum, l) => sum + l.effectiveHourlyTarget, 0)
+})
+
 const totalDailyTarget = computed(() => {
   if (!currentLineMetrics.value) return 0
   if (!isAllLines.value) return currentLineMetrics.value.effectiveDailyTarget
@@ -3151,9 +3337,12 @@ function addFirstMachinePieces(lineId, qty) {
     notify('No active line found')
     return
   }
-  const lineActual = line.hourlyRows.reduce((s, r) => s + r.actual, 0)
-  line.firstMachineTotal = Math.max(lineActual, line.firstMachineTotal + qty)
-  lastUpdated.value = new Date().toLocaleTimeString()
+  const lineActual = line.hourlyRows.reduce((s, r) => s + (Number(r.actual) || 0), 0)
+  line.firstMachineTotal = Math.max(lineActual, (Number(line.firstMachineTotal) || 0) + qty)
+  const scanNow = new Date()
+  nowDateRef.value = scanNow
+  lastScanDateRef.value = scanNow
+  lastUpdated.value = scanNow.toLocaleTimeString()
   notify(`${line.lineName}: +${qty} 1st M/C`)
   sendToGasBackend('saveLineSetup', JSON.parse(JSON.stringify(line)), { silent: true })
 }
@@ -3166,23 +3355,27 @@ function addPieces(lineId, hourIndex, qty) {
   }
   const row = line.hourlyRows[hourIndex]
   if (!row) return
-  const nextVal = Math.max(0, row.actual + qty)
-  const delta = nextVal - row.actual
+  const currentAct = Number(row.actual) || 0
+  const nextVal = Math.max(0, currentAct + qty)
+  const delta = nextVal - currentAct
   row.actual = nextVal
 
   const qcDelta =
     delta > 0
       ? calcHourQcPass(delta, row.dhu)
-      : -Math.min(row.qcPass || 0, Math.abs(delta))
+      : -Math.min(Number(row.qcPass) || 0, Math.abs(delta))
   row.qcPass = Math.min(row.actual, Math.max(0, (Number(row.qcPass) || 0) + qcDelta))
 
   if (delta > 0) {
     line.firstMachineTotal = Math.max(
-      line.firstMachineTotal + Math.max(0, Math.floor(delta * 0.5)),
-      line.hourlyRows.reduce((s, r) => s + r.actual, 0)
+      (Number(line.firstMachineTotal) || 0) + Math.max(0, Math.floor(delta * 0.5)),
+      line.hourlyRows.reduce((s, r) => s + (Number(r.actual) || 0), 0)
     )
   }
-  lastUpdated.value = new Date().toLocaleTimeString()
+  const scanNow = new Date()
+  nowDateRef.value = scanNow
+  lastScanDateRef.value = scanNow
+  lastUpdated.value = scanNow.toLocaleTimeString()
   notify(`${line.lineName}: ${qty >= 0 ? `+${qty}` : qty} Last M/C`)
   syncHourlyRowToGas(line, hourIndex)
 }
@@ -3213,6 +3406,7 @@ function resetShift() {
     clearInterval(simTimer)
     simTimer = null
   }
+  lastScanDateRef.value = null
   const targets = getActiveScopeTargets()
   targets.forEach((line) => {
     line.activeHourIndex = 0
@@ -3240,6 +3434,9 @@ function toggleSimulation() {
     if (simTimer) clearInterval(simTimer)
     notify('Live feed active')
     simTimer = setInterval(() => {
+      const tickTime = new Date()
+      nowDateRef.value = tickTime
+      lastScanDateRef.value = tickTime
       const targets = getActiveScopeTargets()
       targets.forEach((line, lIdx) => {
         const row = line.hourlyRows[line.activeHourIndex]
@@ -3262,14 +3459,15 @@ function toggleSimulation() {
             ]
           }
         }
-        line.firstMachineTotal += feedBundle
-        row.actual += finishBundle
+        line.firstMachineTotal = (Number(line.firstMachineTotal) || 0) + feedBundle
+        row.actual = (Number(row.actual) || 0) + finishBundle
         row.qcPass = Math.min(row.actual, (Number(row.qcPass) || 0) + passBundle)
-        if (line.firstMachineTotal < line.hourlyRows.reduce((s, r) => s + r.actual, 0)) {
-          line.firstMachineTotal = line.hourlyRows.reduce((s, r) => s + r.actual, 0)
+        const totalAct = line.hourlyRows.reduce((s, r) => s + (Number(r.actual) || 0), 0)
+        if (line.firstMachineTotal < totalAct) {
+          line.firstMachineTotal = totalAct
         }
       })
-      lastUpdated.value = new Date().toLocaleTimeString()
+      lastUpdated.value = tickTime.toLocaleTimeString()
     }, 1800)
   } else {
     if (simTimer) {
@@ -3296,11 +3494,15 @@ function handleGlobalKeydown(e) {
 onMounted(async () => {
   loadSavedShiftConfig()
   updateViewportSize()
-  const nowStr = new Date().toLocaleTimeString()
+  const now = new Date()
+  nowDateRef.value = now
+  const nowStr = now.toLocaleTimeString()
   lastUpdated.value = nowStr
   liveClock.value = nowStr
   clockTimer = setInterval(() => {
-    liveClock.value = new Date().toLocaleTimeString()
+    const tickNow = new Date()
+    nowDateRef.value = tickNow
+    liveClock.value = tickNow.toLocaleTimeString()
   }, 1000)
   window.addEventListener('resize', updateViewportSize, { passive: true })
   window.addEventListener('orientationchange', updateViewportSize, { passive: true })
@@ -3321,6 +3523,9 @@ onUnmounted(() => {
   if (simTimer) clearInterval(simTimer)
   if (toastTimer) clearTimeout(toastTimer)
   if (clockTimer) clearInterval(clockTimer)
+  if (typeof document !== 'undefined') {
+    document.body.style.overflow = ''
+  }
   window.removeEventListener('resize', updateViewportSize)
   window.removeEventListener('orientationchange', updateViewportSize)
   window.removeEventListener('keydown', handleGlobalKeydown)
@@ -3409,19 +3614,20 @@ onUnmounted(() => {
           <span class="chip chip-shift">
             Date {{ submissionDate }} · {{ shiftConfig.Shift }} · Start {{ shiftConfig.Shift_Start_time }}
           </span>
-          <span class="chip">Line Target: {{ totalDailyTarget.toLocaleString() }} pcs</span>
+          <span class="chip">Hourly Target: {{ totalHourlyTarget.toLocaleString() }} pcs/hr</span>
+          <span class="chip">Shift Target: {{ totalDailyTarget.toLocaleString() }} pcs</span>
           <span class="chip">Target Eff: {{ targetEfficiency }}%</span>
           <span class="chip chip-qc">
             QC Pass: {{ totalQcPass.toLocaleString() }} pcs ({{ overallQcPassRate }}%)
           </span>
           <span class="chip chip-qc-var">
-            Last → QC Var: {{ totalLastToQcVariance.toLocaleString() }} pcs ({{ overallQcVarianceRate }}%)
+            Last &rarr; QC Var: {{ totalLastToQcVariance.toLocaleString() }} pcs ({{ overallQcVarianceRate }}%)
           </span>
           <span class="chip chip-npt">
             Line NPT: {{ totalNptMinutes.toLocaleString() }} min ({{ formatPcsValue(totalNptLossPcs) }} pcs)
           </span>
           <span class="chip">Manpower: {{ totalOperators }} Ops · {{ totalHelpers }} Hlp</span>
-          <span class="chip chip-accent">1st → Last Gap: {{ totalMachineGap.toLocaleString() }} pcs</span>
+          <span class="chip chip-accent">1st &rarr; Last Gap: {{ totalMachineGap.toLocaleString() }} pcs</span>
         </div>
 
         <h1 class="board-title">
@@ -3446,7 +3652,8 @@ onUnmounted(() => {
               }}
               – {{ shiftConfig.endTime }}, +{{ shiftConfig.durationHours }}h) · Active
               <strong>{{ activeLinesCount }}/{{ scopedLineMetrics.length }}</strong> lines · Target Eff
-              <strong>{{ targetEfficiency }}%</strong> · Target
+              <strong>{{ targetEfficiency }}%</strong> · Hourly Target
+              <strong>{{ totalHourlyTarget.toLocaleString() }} pcs/hr</strong> · Shift Target
               <strong>{{ totalDailyTarget.toLocaleString() }} pcs</strong> · NPT
               <strong>{{ totalNptMinutes.toLocaleString() }} min</strong> · QC Pass
               <strong>{{ totalQcPass.toLocaleString() }} pcs</strong> · Updated {{ lastUpdated }}
@@ -3458,7 +3665,8 @@ onUnmounted(() => {
             <strong>{{ currentLineMetrics.effectiveStartTime }}</strong>) · Item
             <strong>{{ currentLine.itemName }}</strong> · PO
             <strong>{{ currentLine.poNo }}</strong> · Style <strong>{{ currentLine.styleNo }}</strong> · SMV
-            <strong>{{ currentLine.smv }}m</strong> · Target Eff
+            <strong>{{ currentLine.smv }}m</strong> · Hourly Target
+            <strong>{{ currentLineMetrics.effectiveHourlyTarget.toLocaleString() }} pcs/hr</strong> · Target Eff
             <strong>{{ currentLineMetrics.targetEfficiency }}%</strong> · Updated {{ lastUpdated }}
           </template>
         </p>
@@ -3483,7 +3691,7 @@ onUnmounted(() => {
             </div>
             <button type="button" class="modal-close-btn" aria-label="Close shift control popup"
               @click="closeShiftControlModal">
-              ✕
+              &#10005;
             </button>
           </div>
 
@@ -3492,6 +3700,11 @@ onUnmounted(() => {
               <label class="shift-date-label">
                 <span>DATE:</span>
                 <input v-model="submissionDate" type="date" class="shift-date-input" required />
+              </label>
+
+              <label class="modal-checkbox">
+                <input v-model="shiftDraft.sameTargetToShiftClose" type="checkbox" />
+                <span>Keep hourly target same up to shift close (flat hourly target)</span>
               </label>
             </div>
 
@@ -3507,11 +3720,11 @@ onUnmounted(() => {
                   </tr>
                 </thead>
                 <tbody>
-                  <tr v-for="(slot, sIdx) in shiftDraft.slots" :key="slot._uid || slot.id || sIdx">
+                  <tr v-for="(slot, sIdx) in shiftDraft.slots" :key="slot._uid || slot.id">
                     <td class="xl-row-num">{{ sIdx + 1 }}</td>
                     <td class="xl-cell">
-                      <select :value="slot.section" :aria-label="`Select section for row ${sIdx + 1}`"
-                        class="xl-select" @change="onShiftSectionChange(sIdx, $event.target.value)">
+                      <select :value="slot.section" :aria-label="`Select section for row ${sIdx + 1}`" class="xl-select"
+                        @change="onShiftSectionChange(sIdx, $event.target.value)">
                         <option value="">-- Select section --</option>
                         <option v-for="sec in SHIFT_SECTION_OPTIONS" :key="sec" :value="sec">
                           {{ sec }}
@@ -3535,7 +3748,7 @@ onUnmounted(() => {
                     <td class="xl-cell shift-preview-cell">
                       <button type="button" class="btn-icon-remove" aria-label="Remove shift row"
                         @click="removeShiftSlot(sIdx)">
-                        ✕
+                        &#10005;
                       </button>
                     </td>
                   </tr>
@@ -3563,13 +3776,13 @@ onUnmounted(() => {
         <div class="modal-card unit-popup-card">
           <div class="modal-head">
             <div>
-              <span class="modal-badge">UNIT → LINE ENTRY</span>
+              <span class="modal-badge">UNIT &rarr; LINE ENTRY</span>
               <span id="line-setup-popup-title" class="xl-sheet-tab">
                 {{ popupDraft.unit }} · Line Setup Sheet
               </span>
             </div>
             <button type="button" class="modal-close-btn" aria-label="Close popup" @click="closeLinePopup">
-              ✕
+              &#10005;
             </button>
           </div>
 
@@ -3596,7 +3809,7 @@ onUnmounted(() => {
                   Entered: <strong>{{ popupTotals.totalLines }}</strong> ·
                   Target Eff <strong>{{ popupTotals.avgTargetEff }}%</strong> ·
                   <strong>{{ popupTotals.manpower }}</strong> Manpower ·
-                  <strong>{{ popupTotals.dailyTarget.toLocaleString() }}</strong> pcs
+                  <strong>{{ popupTotals.hourlyTarget.toLocaleString() }}</strong> pcs/hr
                 </span>
               </div>
             </div>
@@ -3609,7 +3822,8 @@ onUnmounted(() => {
                 Manpower:
                 <strong>{{ popupTotals.operators }} Op + {{ popupTotals.helpers }} Hlp =
                   {{ popupTotals.manpower }}</strong>
-                · Target: <strong>{{ popupTotals.dailyTarget.toLocaleString() }} pcs</strong>
+                · Hourly Target: <strong>{{ popupTotals.hourlyTarget.toLocaleString() }} pcs/hr</strong>
+                · Shift Target: <strong>{{ popupTotals.dailyTarget.toLocaleString() }} pcs</strong>
               </span>
             </div>
 
@@ -3626,7 +3840,7 @@ onUnmounted(() => {
                     <th>Op</th>
                     <th>Hlp</th>
                     <th>Target Eff %</th>
-                    <th>Target</th>
+                    <th>Hourly Target</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -3660,31 +3874,28 @@ onUnmounted(() => {
                     </td>
                     <td class="xl-cell">
                       <input v-model.number="row.smv" type="number" inputmode="decimal" min="0.1" step="0.1"
-                        class="xl-input xl-num xl-w-smv"
-                        @input="onPopupEfficiencyInputsChange(row)"
+                        class="xl-input xl-num xl-w-smv" @input="onPopupEfficiencyInputsChange(row)"
                         @keydown="handleExcelGridKeydown($event, rIdx, 4)" />
                     </td>
                     <td class="xl-cell">
                       <input v-model.number="row.operators" type="number" inputmode="numeric" min="0" step="1"
-                        class="xl-input xl-num xl-w-op"
-                        @input="onPopupEfficiencyInputsChange(row)"
+                        class="xl-input xl-num xl-w-op" @input="onPopupEfficiencyInputsChange(row)"
                         @keydown="handleExcelGridKeydown($event, rIdx, 5)" />
                     </td>
                     <td class="xl-cell">
                       <input v-model.number="row.helpers" type="number" inputmode="numeric" min="0" step="1"
-                        class="xl-input xl-num xl-w-hlp"
-                        @input="onPopupEfficiencyInputsChange(row)"
+                        class="xl-input xl-num xl-w-hlp" @input="onPopupEfficiencyInputsChange(row)"
                         @keydown="handleExcelGridKeydown($event, rIdx, 6)" />
                     </td>
                     <td class="xl-cell">
                       <input v-model.number="row.targetEfficiency" type="number" inputmode="decimal" min="0" max="100"
-                        step="any" class="xl-input xl-num xl-w-eff"
-                        @input="onPopupEfficiencyInputsChange(row)"
+                        step="any" class="xl-input xl-num xl-w-eff" @input="onPopupEfficiencyInputsChange(row)"
                         @keydown="handleExcelGridKeydown($event, rIdx, 7)" />
                     </td>
                     <td class="xl-cell">
-                      <input v-model.number="row.dailyTarget" type="number" inputmode="numeric" min="0" step="1"
-                        class="xl-input xl-num xl-w-target" @keydown="handleExcelGridKeydown($event, rIdx, 8)" />
+                      <input v-model.number="row.hourlyTarget" type="number" inputmode="numeric" min="0" step="1"
+                        class="xl-input xl-num xl-w-target" @input="onPopupHourlyTargetManualChange(row)"
+                        @keydown="handleExcelGridKeydown($event, rIdx, 8)" />
                     </td>
                   </tr>
                 </tbody>
@@ -3694,7 +3905,7 @@ onUnmounted(() => {
             <label class="modal-checkbox">
               <input v-model="popupDraft.recalcHourlyTargets" type="checkbox"
                 @change="popupDraft.lines.forEach((r) => onPopupEfficiencyInputsChange(r))" />
-              <span>Calculate hourly slot targets from Manpower × Mins × Target Eff ÷ SMV</span>
+              <span>Calculate hourly target (60m) from Manpower &times; 60 &times; Target Eff &divide; SMV</span>
             </label>
 
             <div class="modal-summary-bar">
@@ -3707,7 +3918,8 @@ onUnmounted(() => {
                 }})</strong>
               </span>
               <span>
-                Total Target: <strong>{{ popupTotals.dailyTarget.toLocaleString() }} pcs</strong>
+                Hourly Target: <strong>{{ popupTotals.hourlyTarget.toLocaleString() }} pcs/hr</strong> ·
+                Shift Target: <strong>{{ popupTotals.dailyTarget.toLocaleString() }} pcs</strong>
               </span>
             </div>
 
@@ -3722,7 +3934,7 @@ onUnmounted(() => {
       </div>
     </Teleport>
 
-    <!-- Step-by-Step QR Entry Popup Modal -->
+    <!-- Step-by-Step QR Entry Popup Modal: 1. Scan QR -> 2. Select Option -> 3. Enter Qty & Submit -->
     <Teleport to="body">
       <div v-if="isQrModalOpen" class="modal-backdrop" role="dialog" aria-modal="true"
         aria-labelledby="qr-entry-popup-title" @click.self="closeQrEntryPopup">
@@ -3736,74 +3948,25 @@ onUnmounted(() => {
               </span>
             </div>
             <button type="button" class="modal-close-btn" aria-label="Close QR popup" @click="closeQrEntryPopup">
-              ✕
+              &#10005;
             </button>
           </div>
 
+          <!-- STEP 1: SCAN QR FIRST -->
           <div class="qr-step-block">
             <div class="qr-step-header">
-              <span class="qr-step-title">Select QR Code Option</span>
-            </div>
-
-            <div class="qr-option-select-row">
-              <select :value="selectedQrOption" aria-label="QR Code Option" class="form-select qr-option-dropdown"
-                @change="onQrOptionDropdownChange($event.target.value)">
-                <option value="">-- Select QR Code Option --</option>
-                <option v-for="opt in QR_OPTIONS" :key="opt.key" :value="opt.key">
-                  {{ opt.label }} ({{ opt.badge }})
-                </option>
-              </select>
-            </div>
-          </div>
-
-          <div v-if="selectedQrOption && isOutputEntered" class="qr-step-block qr-entry-out-box">
-            <div class="qr-step-header">
-              <span class="step-pill step-pill-out">OUTPUT ENTRY</span>
+              <span class="step-pill">STEP 1 · SCAN QR</span>
               <span class="qr-step-title">
+                Scan QR code first
                 <template v-if="scannedAtTime">
-                  · Scan Time: <strong>{{ scannedAtTime }}</strong>
+                  · Scanned at <strong>{{ scannedAtTime }}</strong>
                 </template>
-              </span>
-            </div>
-
-            <div class="qr-single-field-row">
-              <label v-if="selectedQrOption === 'FIRST_MC'" class="field-group qr-single-field">
-                <span>Output Entry</span>
-                <input v-model.number="qrEntryOut.qty" type="number" inputmode="numeric" step="1" min="1"
-                  placeholder="Enter 1st M/C pcs" class="form-input" required @input="handleOutputEntryChange" />
-              </label>
-
-              <label v-else-if="selectedQrOption === 'LAST_MC'" class="field-group qr-single-field">
-                <span>Output Entry (Last M/C pcs)</span>
-                <input v-model.number="qrEntryOut.qty" type="number" inputmode="numeric" step="1" min="1"
-                  placeholder="Enter Last M/C pcs" class="form-input" required @input="handleOutputEntryChange" />
-              </label>
-
-              <label v-else-if="selectedQrOption === 'QC_PASS'" class="field-group qr-single-field">
-                <span>Output Entry (QC Pass pcs)</span>
-                <input v-model.number="qrEntryOut.qcPass" type="number" inputmode="numeric" step="1" min="1"
-                  placeholder="Enter QC Pass pcs" class="form-input" required @input="handleOutputEntryChange" />
-              </label>
-
-              <button type="button" class="btn btn-primary btn-sm qr-action-btn" :disabled="!hasValidOutputEntry"
-                @click="openScanAfterOutput">
-                Scan QR →
-              </button>
-            </div>
-          </div>
-
-          <div v-if="selectedQrOption && isScanStepVisible" class="qr-step-block">
-            <div class="qr-step-header">
-              <span class="step-pill">STEP 3 · SCAN QR</span>
-              <span class="qr-step-title">
-                Scan QR for <strong>{{ activeOptionMeta?.label }}</strong>
               </span>
             </div>
 
             <div class="qr-scan-row">
               <input ref="qrScannerInputRef" v-model="qrScanInput" type="text" class="form-input"
-                :placeholder="`Scan ${activeOptionMeta?.label} QR (e.g. QR|L04|BUNDLE-210)`"
-                @keydown.enter.prevent="confirmQrScan()" />
+                placeholder="Scan or type QR (e.g. QR|L04|BUNDLE-210)" @keydown.enter.prevent="confirmQrScan()" />
               <div class="qr-scan-btn-group">
                 <button type="button" class="btn btn-qr btn-sm"
                   @click="isCameraActive ? stopQrCamera() : startQrCamera()">
@@ -3811,7 +3974,7 @@ onUnmounted(() => {
                 </button>
                 <button type="button" class="btn btn-primary btn-sm" :disabled="isProcessingQrScan"
                   @click="confirmQrScan()">
-                  Insert Scan
+                  Confirm Scan
                 </button>
               </div>
             </div>
@@ -3829,7 +3992,7 @@ onUnmounted(() => {
               </button>
             </div>
 
-            <div v-if="isQrScanned && scannedAtTime" class="modal-summary-bar">
+            <div v-if="isQrScanned && scannedQrCode" class="modal-summary-bar">
               <span>
                 QR: <strong>{{ scannedQrCode }}</strong> · Line:
                 <strong>{{ scannedLineLabel || qrTargetLine.lineName }}</strong> · Slot:
@@ -3839,6 +4002,59 @@ onUnmounted(() => {
                 Scan Time: <strong>{{ scannedAtTime }}</strong>
               </span>
             </div>
+          </div>
+
+          <!-- STEP 2: SELECT OPTION (AFTER SCAN) -->
+          <div v-if="isQrScanned" class="qr-step-block">
+            <div class="qr-step-header">
+              <span class="step-pill">STEP 2 · SELECT OPTION</span>
+              <span class="qr-step-title">Select QR Code Option</span>
+            </div>
+
+            <div class="qr-option-select-row">
+              <select :value="selectedQrOption" aria-label="QR Code Option" class="form-select qr-option-dropdown"
+                @change="onQrOptionDropdownChange($event.target.value)">
+                <option value="">-- Select QR Code Option --</option>
+                <option v-for="opt in QR_OPTIONS" :key="opt.key" :value="opt.key">
+                  {{ opt.label }} ({{ opt.badge }})
+                </option>
+              </select>
+            </div>
+          </div>
+
+          <!-- STEP 3: ENTER QTY & SUBMIT (AFTER OPTION) -->
+          <div v-if="isQrScanned && selectedQrOption" class="qr-step-block qr-entry-out-box">
+            <div class="qr-step-header">
+              <span class="step-pill step-pill-out">STEP 3 · OUTPUT ENTRY</span>
+              <span class="qr-step-title">
+                {{ activeOptionMeta?.label }} · <strong>{{ scannedLineLabel || qrTargetLine.lineName }}</strong>
+              </span>
+            </div>
+
+            <form class="qr-single-field-row" @submit.prevent="submitScannedQrEntry">
+              <label v-if="selectedQrOption === 'FIRST_MC'" class="field-group qr-single-field">
+                <span>Output Entry (1st M/C pcs)</span>
+                <input v-model.number="qrEntryOut.qty" type="number" inputmode="numeric" step="1" min="1"
+                  placeholder="Enter 1st M/C pcs" class="form-input" required />
+              </label>
+
+              <label v-else-if="selectedQrOption === 'LAST_MC'" class="field-group qr-single-field">
+                <span>Output Entry (Last M/C pcs)</span>
+                <input v-model.number="qrEntryOut.qty" type="number" inputmode="numeric" step="1" min="1"
+                  placeholder="Enter Last M/C pcs" class="form-input" required />
+              </label>
+
+              <label v-else-if="selectedQrOption === 'QC_PASS'" class="field-group qr-single-field">
+                <span>Output Entry (QC Pass pcs)</span>
+                <input v-model.number="qrEntryOut.qcPass" type="number" inputmode="numeric" step="1" min="1"
+                  placeholder="Enter QC Pass pcs" class="form-input" required />
+              </label>
+
+              <button type="submit" class="btn btn-primary btn-sm qr-action-btn"
+                :disabled="!hasValidOutputEntry || isProcessingQrScan">
+                Save Entry
+              </button>
+            </form>
           </div>
 
           <div v-if="qrScanFeedback" class="qr-feedback-bar">
@@ -3860,12 +4076,14 @@ onUnmounted(() => {
     <!-- KPI Grid -->
     <section class="kpi-row">
       <div class="kpi-box">
-        <span class="kpi-title">Daily Line Target</span>
+        <span class="kpi-title">Hourly Target</span>
         <div class="kpi-metric">
-          {{ totalDailyTarget.toLocaleString() }}
-          <span class="kpi-denom">pcs</span>
+          {{ totalHourlyTarget.toLocaleString() }}
+          <span class="kpi-denom">pcs/hr</span>
         </div>
-        <span class="kpi-hint">Elapsed: {{ elapsedTarget.toLocaleString() }} pcs</span>
+        <span class="kpi-hint">Shift: {{ totalDailyTarget.toLocaleString() }} · Elapsed: {{
+          elapsedTarget.toLocaleString()
+        }}</span>
       </div>
 
       <div class="kpi-box">
@@ -3889,7 +4107,7 @@ onUnmounted(() => {
       </div>
 
       <div class="kpi-box kpi-qc-var">
-        <span class="kpi-title">Last → QC Variance</span>
+        <span class="kpi-title">Last &rarr; QC Variance</span>
         <div class="kpi-metric" :class="totalLastToQcVariance > 0 ? 'tone-amber' : 'tone-green'">
           {{ totalLastToQcVariance.toLocaleString() }}
           <span class="kpi-denom">pcs</span>
@@ -3924,7 +4142,7 @@ onUnmounted(() => {
       </div>
 
       <div class="kpi-box kpi-highlight">
-        <span class="kpi-title">1st → Last M/C Gap</span>
+        <span class="kpi-title">1st &rarr; Last M/C Gap</span>
         <div class="kpi-metric" :class="totalMachineGap > 0 ? 'tone-amber' : 'tone-green'">
           {{ totalMachineGap.toLocaleString() }}
           <span class="kpi-denom">pcs</span>
@@ -3968,13 +4186,13 @@ onUnmounted(() => {
               <th>Item Name</th>
               <th>SMV</th>
               <th>Op / Helper</th>
-              <th>Line Wise Target</th>
+              <th>Hourly Target</th>
               <th>Line Wise NPT</th>
               <th>1st M/C</th>
               <th>Last M/C Progress</th>
               <th>QC Pass</th>
-              <th>Last → QC Var</th>
-              <th>1st → Last Gap</th>
+              <th>Last &rarr; QC Var</th>
+              <th>1st &rarr; Last Gap</th>
               <th>Target Eff</th>
               <th>Eff. %</th>
               <th>Actions</th>
@@ -4007,10 +4225,11 @@ onUnmounted(() => {
                 </td>
                 <td>
                   <div class="target-val">
-                    {{ item.line.effectiveDailyTarget.toLocaleString() }} pcs
+                    {{ item.line.effectiveHourlyTarget.toLocaleString() }} pcs/hr
                   </div>
                   <div class="muted-sm">
-                    Elapsed {{ item.line.elapsedTarget.toLocaleString() }}
+                    Shift {{ item.line.effectiveDailyTarget.toLocaleString() }} · Elp {{
+                      item.line.elapsedTarget.toLocaleString() }}
                   </div>
                 </td>
                 <td class="npt-hover-wrap">
@@ -4100,8 +4319,8 @@ onUnmounted(() => {
                   <div class="muted-sm">Total {{ item.subtotal.totalManpower }}</div>
                 </td>
                 <td>
-                  <div class="target-val">{{ item.subtotal.dailyTarget.toLocaleString() }} pcs</div>
-                  <div class="muted-sm">Line Target Sum</div>
+                  <div class="target-val">{{ item.subtotal.hourlyTarget.toLocaleString() }} pcs/hr</div>
+                  <div class="muted-sm">Shift {{ item.subtotal.dailyTarget.toLocaleString() }} pcs</div>
                 </td>
                 <td class="npt-hover-wrap">
                   <span class="gap-badge" :class="item.subtotal.isNptAlert ? 'gap-npt-warn' : 'gap-npt'">
@@ -4192,9 +4411,9 @@ onUnmounted(() => {
                 <button v-if="linesData.length > 0" type="button" class="act-btn act-inspect" style="margin-left: 8px"
                   @click="
                     searchQuery = '';
-                    onlyGapAlerts = false;
-                    onlyActiveLines = false;
-                    selectedUnit = 'ALL';
+                  onlyGapAlerts = false;
+                  onlyActiveLines = false;
+                  selectedUnit = 'ALL';
                   ">
                   Clear Filters
                 </button>
@@ -4213,7 +4432,13 @@ onUnmounted(() => {
           <strong class="banner-val">{{ currentLineMetrics.unit }}</strong>
         </div>
         <div class="banner-stat">
-          <span class="banner-label">Line Target:</span>
+          <span class="banner-label">Hourly Target:</span>
+          <strong class="banner-val target-val">
+            {{ currentLineMetrics.effectiveHourlyTarget.toLocaleString() }} pcs/hr
+          </strong>
+        </div>
+        <div class="banner-stat">
+          <span class="banner-label">Shift Target:</span>
           <strong class="banner-val target-val">
             {{ currentLineMetrics.effectiveDailyTarget.toLocaleString() }} pcs
           </strong>
@@ -4269,7 +4494,7 @@ onUnmounted(() => {
           </strong>
         </div>
         <div class="banner-stat">
-          <span class="banner-label">1st → Last Gap:</span>
+          <span class="banner-label">1st &rarr; Last Gap:</span>
           <strong class="banner-val tone-amber">
             {{ totalMachineGap }} pcs ({{ totalGapMinutes }}m WIP)
           </strong>
@@ -4282,7 +4507,7 @@ onUnmounted(() => {
             +10 1st M/C
           </button>
           <button type="button" class="act-btn act-inspect" @click="selectedLineId = 'ALL'">
-            ← All Lines
+            &larr; All Lines
           </button>
         </div>
       </div>
@@ -4296,8 +4521,8 @@ onUnmounted(() => {
               <th>Actual (Last M/C)</th>
               <th>QC Pass</th>
               <th>NPT (min)</th>
-              <th>Last → QC Var</th>
-              <th>Est. 1st → Last Gap</th>
+              <th>Last &rarr; QC Var</th>
+              <th>Est. 1st &rarr; Last Gap</th>
               <th>Variance</th>
               <th>Cum. Actual</th>
               <th>Cum. QC Pass</th>
@@ -4315,8 +4540,7 @@ onUnmounted(() => {
               <td class="num-col">{{ row.target }}</td>
               <td>
                 <input v-model.number="currentLine.hourlyRows[row.index].actual" type="number" inputmode="numeric"
-                  step="1" min="0" class="counter-input"
-                  @input="clampHourlyInput(currentLine, row.index, 'actual')"
+                  step="1" min="0" class="counter-input" @input="clampHourlyInput(currentLine, row.index, 'actual')"
                   @change="onHourlyActualChange(currentLine, row.index)" />
               </td>
               <td>
@@ -4388,6 +4612,7 @@ onUnmounted(() => {
   box-shadow: 0 20px 45px rgba(2, 6, 23, 0.45);
   width: 100%;
   max-width: 100%;
+  overflow-x: clip;
   box-sizing: border-box;
   container-type: inline-size;
 }
@@ -4420,7 +4645,7 @@ onUnmounted(() => {
   flex: 1 1 320px;
 }
 
-.board-shell.mode-compact .top-selector-group > * {
+.board-shell.mode-compact .top-selector-group>* {
   flex: 1 1 auto;
 }
 
@@ -4513,14 +4738,14 @@ onUnmounted(() => {
 
 @media (max-width: 640px) {
   .modal-backdrop {
-    align-items: flex-end;
-    padding: 6px;
+    align-items: center;
+    padding: 8px;
   }
 
   .modal-card {
     max-width: 100%;
-    max-height: 92dvh;
-    border-radius: 16px 16px 12px 12px;
+    max-height: 90dvh;
+    border-radius: 14px;
     padding: 12px;
   }
 }
@@ -4952,6 +5177,7 @@ onUnmounted(() => {
 }
 
 @media (max-width: 640px) {
+
   .form-input,
   .form-select {
     min-height: 42px;
@@ -5119,8 +5345,8 @@ onUnmounted(() => {
   width: 100%;
 }
 
-.board-shell.mode-compact .header-actions > .btn,
-.board-shell.mode-compact .filter-controls > .filter-toggle {
+.board-shell.mode-compact .header-actions>.btn,
+.board-shell.mode-compact .filter-controls>.filter-toggle {
   flex: 1 1 calc(50% - 4px);
   min-height: 40px;
   text-align: center;
@@ -5622,23 +5848,19 @@ onUnmounted(() => {
 }
 
 .unit-subtotal-row {
-  background: linear-gradient(
-    90deg,
-    rgba(37, 99, 235, 0.18) 0%,
-    rgba(30, 41, 59, 0.92) 45%,
-    rgba(23, 34, 56, 0.95) 100%
-  );
+  background: linear-gradient(90deg,
+      rgba(37, 99, 235, 0.18) 0%,
+      rgba(30, 41, 59, 0.92) 45%,
+      rgba(23, 34, 56, 0.95) 100%);
   border-top: 1px solid rgba(96, 165, 250, 0.32);
   border-bottom: 2px solid rgba(148, 163, 184, 0.24);
 }
 
 .unit-subtotal-row:hover {
-  background: linear-gradient(
-    90deg,
-    rgba(37, 99, 235, 0.24) 0%,
-    rgba(30, 41, 59, 0.96) 45%,
-    rgba(23, 34, 56, 0.98) 100%
-  );
+  background: linear-gradient(90deg,
+      rgba(37, 99, 235, 0.24) 0%,
+      rgba(30, 41, 59, 0.96) 45%,
+      rgba(23, 34, 56, 0.98) 100%);
 }
 
 .subtotal-label {
