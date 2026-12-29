@@ -112,6 +112,11 @@ const routes = [
         name: 'DailyCutting',
         component: () => import('@/views/DailyReport/DailyCutting.vue')
       },
+         {
+        path: '/DailyInputReport',
+        name: 'DailyInput',
+        component: () => import('@/views/DailyReport/DailyInputReport.vue')
+      },
       {
         path: '/Add_MC_Line_Wise',
         name: 'AddMCLineWise',

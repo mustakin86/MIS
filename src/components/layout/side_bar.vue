@@ -66,6 +66,9 @@
               <li>
                 <RouterLink to="/DailyCutting" class="nav-link py-1 fs-7">Cutting Report</RouterLink>
               </li>
+              <li>
+                <RouterLink to="/DailyInputReport" class="nav-link py-1 fs-7">Daily Input </RouterLink>
+              </li>
             </ul>
           </div>
         </li>

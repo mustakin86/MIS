@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue';
 import { useToast } from 'vue-toast-notification';
-import { dbAPI as cuttingAPI } from '@/services/DailyCuttingReport_api.js';
+import { dbAPI as cuttingAPI } from '@/services/DailyReport/DailyCuttingReport_api.js';
 import { dbAPI as orderMasterAPI } from '@/services/OrderMaster.js';
 
 const toast = useToast();
