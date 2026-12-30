@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useToast } from 'vue-toast-notification';
 import * as unitLineModule from '@/services/unit_line_api.js';
 import { dbAPI as CuttingAPI } from '@/services/DailyReport/DailyCuttingReport_api.js';
@@ -13,6 +13,15 @@ const CUTTING_STORAGE_KEY = 'mis_daily_cutting_header_v1';
 const UID_SEQ_KEY = 'mis_daily_input_uid_seq_v1';
 
 const normKey = (v) => String(v || '').trim().toLowerCase();
+
+const makeSkuKey = (poNo, styleNo, item, factory, colorName) =>
+  [
+    normKey(poNo),
+    normKey(styleNo),
+    normKey(item),
+    normKey(factory),
+    normKey(colorName)
+  ].join('|');
 
 const todayLocalIso = () => {
   const d = new Date();
@@ -36,6 +45,29 @@ const formatDateDdMmYyyy = (value) => {
   const mm = String(d.getMonth() + 1).padStart(2, '0');
   const yyyy = d.getFullYear();
   return `${dd}/${mm}/${yyyy}`;
+};
+
+const normalizeDateKey = (value) => {
+  const formatted = formatDateDdMmYyyy(value);
+  const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(formatted);
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : String(value || '').trim();
+};
+
+const parseFlexibleTimestamp = (val) => {
+  const s = String(val || '').trim();
+  if (!s) return 0;
+  const dmy = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(s);
+  if (dmy) return new Date(Number(dmy[3]), Number(dmy[2]) - 1, Number(dmy[1])).getTime();
+  const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (iso) return new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3])).getTime();
+  const ts = new Date(s).getTime();
+  return Number.isNaN(ts) ? 0 : ts;
+};
+
+const parseReportDateTimestamp = (rep) => {
+  const dayTs = parseFlexibleTimestamp(rep?.reportDate || rep?.date || '');
+  const createdTs = parseFlexibleTimestamp(rep?.createdAt || '');
+  return dayTs * 1e6 + (createdTs % 1e6);
 };
 
 const nextLocalSeq = () => {
@@ -81,6 +113,24 @@ const savedInputReports = ref([]);
 const savedCuttingReports = ref([]);
 const isSaving = ref(false);
 const isMutatingRows = ref(false);
+
+const showDayWiseModal = ref(false);
+const dayWiseDate = ref(todayLocalIso());
+const isLoadingDayWise = ref(false);
+const dayWiseEditableRows = ref([]);
+const dayWiseOriginalMap = ref(new Map());
+const dirtyDayWiseIds = ref(new Set());
+const isUpdatingDayWise = ref(false);
+
+const hasCallableMethod = (obj, names) => {
+  if (!obj || typeof obj !== 'object') return null;
+  for (const name of names) {
+    if (typeof obj[name] === 'function') {
+      return obj[name].bind(obj);
+    }
+  }
+  return null;
+};
 
 const normalizeOrders = (rawOrders = []) =>
   rawOrders
@@ -190,7 +240,9 @@ const fetchOrderMasterPos = async ({ notify = false } = {}) => {
   isLoadingPos.value = true;
   poLoadError.value = '';
   try {
-    const data = await orderMasterAPI.listPos();
+    const listPosFn = hasCallableMethod(orderMasterAPI, ['listPos', 'list', 'getAll']);
+    if (!listPosFn) throw new Error('Order Master API list method is not configured.');
+    const data = await listPosFn();
     const orders = Array.isArray(data) ? data : data?.orders || data?.data || [];
     poOrders.value = normalizeOrders(orders);
     if (notify) toast.success(`Loaded ${poOrders.value.length} PO(s) from Order Master.`);
@@ -223,36 +275,252 @@ const readLocalArray = (key) => {
 };
 
 const fetchSavedInputReports = async () => {
+  const localCache = readLocalArray(STORAGE_KEY);
   try {
-    const fn = inputAPI?.listDailyInput || inputAPI?.listDailyCutting || inputAPI?.list;
-    if (typeof fn === 'function') {
+    const fn = hasCallableMethod(inputAPI, ['listDailyInput', 'list']);
+    if (fn) {
       const remote = await fn();
-      if (Array.isArray(remote)) {
+      if (Array.isArray(remote) && remote.length > 0) {
         savedInputReports.value = remote;
         persistLocal(STORAGE_KEY, remote);
         return;
       }
-    }
-  } catch {
-    // Fall back to local cache
-  }
-  savedInputReports.value = readLocalArray(STORAGE_KEY);
-};
-
-const fetchSavedCuttingReports = async () => {
-  try {
-    if (typeof CuttingAPI?.listDailyCutting === 'function') {
-      const remote = await CuttingAPI.listDailyCutting();
-      if (Array.isArray(remote)) {
-        savedCuttingReports.value = remote;
-        persistLocal(CUTTING_STORAGE_KEY, remote);
+      if (Array.isArray(remote) && remote.length === 0 && localCache.length === 0) {
+        savedInputReports.value = [];
         return;
       }
     }
   } catch {
     // Fall back to local cache
   }
-  savedCuttingReports.value = readLocalArray(CUTTING_STORAGE_KEY);
+  savedInputReports.value = localCache;
+};
+
+const fetchSavedCuttingReports = async () => {
+  const localCache = readLocalArray(CUTTING_STORAGE_KEY);
+  try {
+    const fn = hasCallableMethod(CuttingAPI, ['listDailyCutting', 'list']);
+    if (fn) {
+      const remote = await fn();
+      if (Array.isArray(remote) && remote.length > 0) {
+        savedCuttingReports.value = remote;
+        persistLocal(CUTTING_STORAGE_KEY, remote);
+        return;
+      }
+      if (Array.isArray(remote) && remote.length === 0 && localCache.length === 0) {
+        savedCuttingReports.value = [];
+        return;
+      }
+    }
+  } catch {
+    // Fall back to local cache
+  }
+  savedCuttingReports.value = localCache;
+};
+
+const dayWiseRows = computed(() => {
+  const targetKey = normalizeDateKey(dayWiseDate.value);
+  const rows = [];
+
+  for (const rep of savedInputReports.value || []) {
+    const repKey = normalizeDateKey(rep?.reportDate || rep?.date || '');
+    if (targetKey && repKey !== targetKey) continue;
+
+    for (const r of rep?.rows || []) {
+      const daily = Number(r.dailyInputQty ?? r.dailyCuttingQty) || 0;
+      const order = Number(r.orderQty) || 0;
+      const prev = Number(r.prevInputQty) || 0;
+      const ttlInput = Number(r.ttlInputQty ?? r.TtlInputQty) || prev + daily;
+      const ttlCut = Number(r.ttlCuttingQty ?? r.TtlCuttingQty) || 0;
+      const bal = ttlInput - order;
+
+      rows.push({
+        id: r.id || `${repKey}-${r.poNo}-${r.styleNo}-${r.colorName}-${rows.length}`,
+        rowIndex: Number(r.rowIndex) || 0,
+        reportUid: Number(r.reportUid ?? r.ReportUid) || 0,
+        reportId: rep?.id || '',
+        reportDate: formatDateDdMmYyyy(rep?.reportDate || dayWiseDate.value),
+        lineNo: r.lineNo || r.Line_No || '',
+        poNo: r.poNo || '',
+        styleNo: r.styleNo || '',
+        item: r.item || '',
+        factory: r.factory || '',
+        colorName: r.colorName || '',
+        dailyInputQty: daily,
+        orderQty: order,
+        prevInputQty: prev,
+        ttlInputQty: ttlInput,
+        inputBalanceQty: Number(bal) || 0,
+        ttlCuttingQty: ttlCut,
+        status: r.status || (order > 0 && ttlInput >= order ? 'Completed' : 'Pending'),
+        remarks: r.remarks || ''
+      });
+    }
+  }
+
+  return rows;
+});
+
+const buildDayWiseRowKey = (r, idx) =>
+  String(
+    r.reportUid ||
+      r.rowIndex ||
+      r.id ||
+      `${r.reportDate}-${r.poNo}-${r.styleNo}-${r.colorName}-${idx}`
+  );
+
+const syncDayWiseEditableRows = () => {
+  const rows = dayWiseRows.value.map((r, idx) => {
+    const key = buildDayWiseRowKey(r, idx);
+    return { ...r, _editKey: key };
+  });
+
+  const orig = new Map();
+  for (const r of rows) {
+    orig.set(r._editKey, {
+      lineNo: String(r.lineNo || ''),
+      dailyInputQty: Number(r.dailyInputQty) || 0,
+      orderQty: Number(r.orderQty) || 0,
+      remarks: String(r.remarks || '')
+    });
+  }
+
+  dayWiseOriginalMap.value = orig;
+  dayWiseEditableRows.value = rows;
+  dirtyDayWiseIds.value = new Set();
+};
+
+watch(dayWiseDate, async () => {
+  if (!showDayWiseModal.value) return;
+  isLoadingDayWise.value = true;
+  try {
+    await fetchSavedInputReports();
+    syncDayWiseEditableRows();
+  } finally {
+    isLoadingDayWise.value = false;
+  }
+});
+
+const openDayWiseReport = async () => {
+  dayWiseDate.value = report.reportDate || todayLocalIso();
+  showDayWiseModal.value = true;
+  isLoadingDayWise.value = true;
+  try {
+    await fetchSavedInputReports();
+    syncDayWiseEditableRows();
+  } finally {
+    isLoadingDayWise.value = false;
+  }
+};
+
+const closeDayWiseReport = () => {
+  showDayWiseModal.value = false;
+  dirtyDayWiseIds.value = new Set();
+};
+
+const isRowActuallyDirty = (row) => {
+  const base = dayWiseOriginalMap.value.get(row._editKey);
+  if (!base) return true;
+  return (
+    String(row.lineNo || '') !== base.lineNo ||
+    (Number(row.dailyInputQty) || 0) !== base.dailyInputQty ||
+    (Number(row.orderQty) || 0) !== base.orderQty ||
+    String(row.remarks || '') !== base.remarks
+  );
+};
+
+const markDayWiseDirty = (row) => {
+  const daily = Math.max(0, Number(row.dailyInputQty) || 0);
+  const order = Math.max(0, Number(row.orderQty) || 0);
+  const prev = Number(row.prevInputQty) || 0;
+
+  row.dailyInputQty = daily;
+  row.orderQty = order;
+  row.ttlInputQty = prev + daily;
+  row.inputBalanceQty = row.ttlInputQty - order;
+  row.status = order > 0 && row.ttlInputQty >= order ? 'Completed' : 'Pending';
+
+  const next = new Set(dirtyDayWiseIds.value);
+  if (isRowActuallyDirty(row)) {
+    next.add(row._editKey);
+  } else {
+    next.delete(row._editKey);
+  }
+  dirtyDayWiseIds.value = next;
+};
+
+const dayWiseTotals = computed(() =>
+  dayWiseEditableRows.value.reduce(
+    (acc, r) => {
+      acc.daily += Number(r.dailyInputQty) || 0;
+      acc.order += Number(r.orderQty) || 0;
+      acc.ttlInput += Number(r.ttlInputQty) || 0;
+      acc.ttlCut += Number(r.ttlCuttingQty) || 0;
+      acc.balance += Number(r.inputBalanceQty) || 0;
+      return acc;
+    },
+    { daily: 0, order: 0, ttlInput: 0, ttlCut: 0, balance: 0 }
+  )
+);
+
+const saveDayWiseEdits = async () => {
+  const changedRows = dayWiseEditableRows.value.filter((r) =>
+    dirtyDayWiseIds.value.has(r._editKey)
+  );
+  if (changedRows.length === 0) {
+    toast.info('No changes to update.');
+    return;
+  }
+
+  const updateFn = hasCallableMethod(inputAPI, [
+    'updateDailyInput',
+    'updateDailyInputReport',
+    'update'
+  ]);
+  if (!updateFn) {
+    toast.error('Input API update method is not configured.');
+    return;
+  }
+
+  const payload = {
+    reportDate: formatDateDdMmYyyy(dayWiseDate.value),
+    section: report.section,
+    updatedAt: new Date().toISOString(),
+    totals: { ...dayWiseTotals.value },
+    rows: changedRows.map((r) => ({
+      id: r.id,
+      rowIndex: r.rowIndex,
+      reportUid: r.reportUid,
+      reportId: r.reportId,
+      lineNo: r.lineNo,
+      Line_No: r.lineNo,
+      poNo: r.poNo,
+      styleNo: r.styleNo,
+      item: r.item,
+      factory: r.factory,
+      colorName: r.colorName,
+      dailyInputQty: Number(r.dailyInputQty) || 0,
+      orderQty: Number(r.orderQty) || 0,
+      prevInputQty: Number(r.prevInputQty) || 0,
+      ttlInputQty: Number(r.ttlInputQty) || 0,
+      inputBalanceQty: Number(r.inputBalanceQty) || 0,
+      ttlCuttingQty: Number(r.ttlCuttingQty) || 0,
+      status: r.status,
+      remarks: String(r.remarks || '').trim()
+    }))
+  };
+
+  isUpdatingDayWise.value = true;
+  try {
+    await updateFn(payload);
+    await fetchSavedInputReports();
+    syncDayWiseEditableRows();
+    toast.success(`Updated ${changedRows.length} row(s) for ${payload.reportDate}.`);
+  } catch (err) {
+    toast.error(err?.message || 'Failed to update report.');
+  } finally {
+    isUpdatingDayWise.value = false;
+  }
 };
 
 const poOptions = computed(() => {
@@ -268,6 +536,10 @@ const poOptions = computed(() => {
 const allLineOptions = computed(() => {
   const set = new Set(lineOptions.value);
   for (const r of report.rows) {
+    const ln = String(r.lineNo || '').trim();
+    if (ln) set.add(ln);
+  }
+  for (const r of dayWiseEditableRows.value) {
     const ln = String(r.lineNo || '').trim();
     if (ln) set.add(ln);
   }
@@ -322,66 +594,93 @@ const getColorsForSelection = (poNo, styleNo, item, factory) => {
   return Array.from(colors);
 };
 
-const matchesSkuExact = (r, kPo, kStyle, kItem, kFactory, kColor) =>
-  normKey(r.poNo) === kPo &&
-  normKey(r.styleNo) === kStyle &&
-  normKey(r.item) === kItem &&
-  normKey(r.factory) === kFactory &&
-  normKey(r.colorName) === kColor;
+const latestSavedInputMap = computed(() => {
+  const map = new Map();
+  const sorted = [...savedInputReports.value].sort(
+    (a, b) => parseReportDateTimestamp(a) - parseReportDateTimestamp(b)
+  );
+
+  for (const rep of sorted) {
+    for (const r of rep.rows || []) {
+      const kPo = normKey(r.poNo);
+      const kStyle = normKey(r.styleNo);
+      const kColor = normKey(r.colorName);
+      if (!kPo || !kStyle || !kColor) continue;
+
+      const fullKey = makeSkuKey(r.poNo, r.styleNo, r.item, r.factory, r.colorName);
+      const fallbackKey = makeSkuKey(r.poNo, r.styleNo, '', '', r.colorName);
+
+      const storedTtl = Number(r.ttlInputQty ?? r.TtlInputQty ?? r.ttlCuttingQty);
+      const ttl =
+        Number.isFinite(storedTtl) && storedTtl > 0
+          ? storedTtl
+          : (Number(r.prevInputQty ?? r.prevCuttingQty) || 0) +
+            (Number(r.dailyInputQty ?? r.dailyCuttingQty) || 0);
+
+      map.set(fullKey, ttl);
+      if (!map.has(fallbackKey) || (normKey(r.item) && normKey(r.factory))) {
+        map.set(fallbackKey, ttl);
+      }
+    }
+  }
+  return map;
+});
+
+const latestSavedCuttingMap = computed(() => {
+  const map = new Map();
+  const sorted = [...savedCuttingReports.value].sort(
+    (a, b) => parseReportDateTimestamp(a) - parseReportDateTimestamp(b)
+  );
+
+  for (const rep of sorted) {
+    for (const r of rep.rows || []) {
+      const kPo = normKey(r.poNo);
+      const kStyle = normKey(r.styleNo);
+      const kColor = normKey(r.colorName);
+      if (!kPo || !kStyle || !kColor) continue;
+
+      const fullKey = makeSkuKey(r.poNo, r.styleNo, r.item, r.factory, r.colorName);
+      const fallbackKey = makeSkuKey(r.poNo, r.styleNo, '', '', r.colorName);
+
+      const storedCut = Number(r.ttlCuttingQty ?? r.TtlCuttingQty);
+      const cut =
+        Number.isFinite(storedCut) && storedCut > 0
+          ? storedCut
+          : (Number(r.prevCuttingQty) || 0) + (Number(r.dailyCuttingQty) || 0);
+
+      map.set(fullKey, cut);
+      if (!map.has(fallbackKey) || (normKey(r.item) && normKey(r.factory))) {
+        map.set(fallbackKey, cut);
+      }
+    }
+  }
+  return map;
+});
 
 const lookupLatestSavedTtlInputQty = (poNo, styleNo, item, factory, colorName) => {
   const kPo = normKey(poNo);
   const kStyle = normKey(styleNo);
-  const kItem = normKey(item);
-  const kFactory = normKey(factory);
   const kColor = normKey(colorName);
   if (!kPo || !kStyle || !kColor) return 0;
 
-  let latestTtl = 0;
-  let found = false;
+  const fullKey = makeSkuKey(poNo, styleNo, item, factory, colorName);
+  if (latestSavedInputMap.value.has(fullKey)) return latestSavedInputMap.value.get(fullKey);
 
-  const reportsChronological = [...savedInputReports.value].reverse();
-  for (const rep of reportsChronological) {
-    for (const r of rep.rows || []) {
-      if (matchesSkuExact(r, kPo, kStyle, kItem, kFactory, kColor)) {
-        const storedTtl = Number(r.ttlInputQty ?? r.TtlInputQty ?? r.ttlCuttingQty);
-        if (Number.isFinite(storedTtl) && storedTtl > 0) {
-          latestTtl = storedTtl;
-        } else {
-          latestTtl =
-            (Number(r.prevInputQty ?? r.prevCuttingQty) || 0) +
-            (Number(r.dailyInputQty ?? r.dailyCuttingQty) || 0);
-        }
-        found = true;
-      }
-    }
-  }
-  return found ? latestTtl : 0;
+  const fallbackKey = makeSkuKey(poNo, styleNo, '', '', colorName);
+  return latestSavedInputMap.value.get(fallbackKey) || 0;
 };
 
 const getTtlCuttingQty = (row) => {
   const kPo = normKey(row?.poNo);
   const kStyle = normKey(row?.styleNo);
-  const kItem = normKey(row?.item);
-  const kFactory = normKey(row?.factory);
   const kColor = normKey(row?.colorName);
   if (!kPo || !kStyle || !kColor) return 0;
 
-  let latestCut = 0;
-  const reportsChronological = [...savedCuttingReports.value].reverse();
-  for (const rep of reportsChronological) {
-    for (const r of rep.rows || []) {
-      if (matchesSkuExact(r, kPo, kStyle, kItem, kFactory, kColor)) {
-        const storedCut = Number(r.ttlCuttingQty ?? r.TtlCuttingQty);
-        if (Number.isFinite(storedCut) && storedCut > 0) {
-          latestCut = storedCut;
-        } else {
-          latestCut = (Number(r.prevCuttingQty) || 0) + (Number(r.dailyCuttingQty) || 0);
-        }
-      }
-    }
-  }
-  return latestCut;
+  const fullKey = makeSkuKey(row.poNo, row.styleNo, row.item, row.factory, row.colorName);
+  if (latestSavedCuttingMap.value.has(fullKey)) return latestSavedCuttingMap.value.get(fullKey);
+
+  const fallbackKey = makeSkuKey(row.poNo, row.styleNo, '', '', row.colorName);
+  return latestSavedCuttingMap.value.get(fallbackKey) || 0;
 };
 
 const resetRowBase = (row) => {
@@ -493,7 +792,7 @@ const onColorChange = (row) => {
   row.baseTtlInputQty = latestTtl;
 };
 
-const onPoChange = (row, rowIndex) => {
+const onPoChange = (row) => {
   row.styleNo = '';
   row.item = '';
   row.factory = '';
@@ -511,18 +810,7 @@ const onPoChange = (row, rowIndex) => {
     onStyleChange(row);
   }
 
-  const nextRow = report.rows[rowIndex + 1];
-  if (!isRowStrictlyBlank(nextRow)) {
-    isMutatingRows.value = true;
-    try {
-      report.rows.splice(rowIndex + 1, 0, createEmptyRow());
-    } finally {
-      isMutatingRows.value = false;
-      ensureTrailingRow();
-    }
-  } else {
-    ensureTrailingRow();
-  }
+  ensureTrailingRow();
 };
 
 const addRowAfter = (rowIndex) => {
@@ -546,32 +834,30 @@ const removeRow = (rowIndex) => {
   ensureTrailingRow();
 };
 
+const rowTtlInputMap = computed(() => {
+  const running = new Map();
+  const map = new Map();
+
+  for (const r of report.rows) {
+    const base = Number(r.baseTtlInputQty ?? r.prevInputQty) || 0;
+    const daily = Number(r.dailyInputQty) || 0;
+    const hasSku = Boolean(normKey(r.poNo) && normKey(r.styleNo) && normKey(r.colorName));
+    const key = makeSkuKey(r.poNo, r.styleNo, r.item, r.factory, r.colorName);
+
+    const prevRunning = hasSku && running.has(key) ? running.get(key) : base;
+    const ttl = prevRunning + daily;
+
+    map.set(r.id, ttl);
+    if (hasSku) running.set(key, ttl);
+  }
+
+  return map;
+});
+
 const getTtlInputQty = (row) => {
-  const base = Number(row.baseTtlInputQty ?? row.prevInputQty) || 0;
-  const currentDaily = Number(row.dailyInputQty) || 0;
-
-  if (!row?.poNo || !row?.styleNo || !row?.colorName) {
-    return base + currentDaily;
-  }
-
-  const rowIndex = report.rows.findIndex((r) => r.id === row.id);
-  for (let i = rowIndex - 1; i >= 0; i--) {
-    const prev = report.rows[i];
-    if (
-      matchesSkuExact(
-        prev,
-        normKey(row.poNo),
-        normKey(row.styleNo),
-        normKey(row.item),
-        normKey(row.factory),
-        normKey(row.colorName)
-      )
-    ) {
-      return getTtlInputQty(prev) + currentDaily;
-    }
-  }
-
-  return base + currentDaily;
+  if (!row) return 0;
+  if (rowTtlInputMap.value.has(row.id)) return rowTtlInputMap.value.get(row.id);
+  return (Number(row.baseTtlInputQty ?? row.prevInputQty) || 0) + (Number(row.dailyInputQty) || 0);
 };
 
 const getInputBalanceQty = (row) => getTtlInputQty(row) - (Number(row.orderQty) || 0);
@@ -641,6 +927,7 @@ const handleGridKeydown = (e) => {
   const colCount = tr.children.length;
 
   if (e.key === 'Enter' || e.key === 'ArrowDown') {
+    if (target instanceof HTMLSelectElement && e.key === 'ArrowDown') return;
     if (rowIdx + 1 < rowCount) {
       e.preventDefault();
       focusCell(tbody, rowIdx + 1, colIdx);
@@ -649,6 +936,7 @@ const handleGridKeydown = (e) => {
   }
 
   if (e.key === 'ArrowUp') {
+    if (target instanceof HTMLSelectElement) return;
     if (rowIdx - 1 >= 0) {
       e.preventDefault();
       focusCell(tbody, rowIdx - 1, colIdx);
@@ -701,8 +989,8 @@ const saveReport = async () => {
     return;
   }
 
-  const saveFn = inputAPI?.saveDailyInput || inputAPI?.saveDailyCutting || inputAPI?.save;
-  if (typeof saveFn !== 'function') {
+  const saveFn = hasCallableMethod(inputAPI, ['saveDailyInput', 'save']);
+  if (!saveFn) {
     toast.error('Input API save method is not configured.');
     return;
   }
@@ -825,6 +1113,9 @@ onMounted(async () => {
             </select>
           </label>
           <div class="meta-actions">
+            <button type="button" class="btn btn-outline" @click="openDayWiseReport">
+              Day Wise Report
+            </button>
             <button type="button" class="btn btn-outline" :disabled="isLoadingPos"
               @click="fetchOrderMasterPos({ notify: true })">
               {{ isLoadingPos ? 'Loading...' : 'Reload POs' }}
@@ -872,7 +1163,7 @@ onMounted(async () => {
                   </select>
                 </td>
                 <td>
-                  <select v-model="row.poNo" class="cell-select" @change="onPoChange(row, idx)">
+                  <select v-model="row.poNo" class="cell-select" @change="onPoChange(row)">
                     <option value="">{{ isLoadingPos ? '...' : 'PO No' }}</option>
                     <option v-for="po in poOptions" :key="po" :value="po">{{ po }}</option>
                   </select>
@@ -972,6 +1263,162 @@ onMounted(async () => {
         </div>
       </form>
     </section>
+
+    <div
+      v-if="showDayWiseModal"
+      class="modal-backdrop"
+      @click.self="closeDayWiseReport"
+    >
+      <section class="modal-card" role="dialog" aria-modal="true" aria-label="Day Wise Input Report">
+        <div class="cut-topbar">
+          <span>Day Wise Input Report</span>
+          <button type="button" class="modal-close" @click="closeDayWiseReport">×</button>
+        </div>
+
+        <div class="modal-body">
+          <div class="modal-toolbar">
+            <label class="field">
+              <span>Report Date</span>
+              <input v-model="dayWiseDate" type="date" class="ctrl" />
+            </label>
+            <div class="kpi-strip modal-kpis">
+              <span>Rows: <strong>{{ dayWiseEditableRows.length }}</strong></span>
+              <span>Daily: <strong>{{ dayWiseTotals.daily.toLocaleString() }}</strong></span>
+              <span>Ttl Input: <strong>{{ dayWiseTotals.ttlInput.toLocaleString() }}</strong></span>
+              <span>Bal: <strong>{{ dayWiseTotals.balance.toLocaleString() }}</strong></span>
+            </div>
+            <div class="modal-actions">
+              <button
+                type="button"
+                class="btn btn-outline"
+                :disabled="isLoadingDayWise"
+                @click="openDayWiseReport"
+              >
+                Refresh
+              </button>
+              <button
+                type="button"
+                class="btn btn-green"
+                :disabled="isUpdatingDayWise || dirtyDayWiseIds.size === 0"
+                @click="saveDayWiseEdits"
+              >
+                {{ isUpdatingDayWise ? 'Updating...' : `Update Report (${dirtyDayWiseIds.size})` }}
+              </button>
+            </div>
+          </div>
+
+          <div class="grid-wrap modal-grid">
+            <table class="cut-table modal-table">
+              <thead>
+                <tr>
+                  <th class="col-sl">#</th>
+                  <th class="col-line">Line</th>
+                  <th class="col-po">PO No</th>
+                  <th class="col-style">Style No</th>
+                  <th class="col-item">Item</th>
+                  <th class="col-factory">Factory</th>
+                  <th class="col-color">Color</th>
+                  <th class="col-qty">Daily In</th>
+                  <th class="col-qty">Order</th>
+                  <th class="col-qty">Ttl In</th>
+                  <th class="col-qty">Bal In</th>
+                  <th class="col-qty">Ttl Cut</th>
+                  <th class="col-status">Status</th>
+                  <th class="col-remarks">Remarks</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-if="isLoadingDayWise">
+                  <td colspan="14" class="text-center readonly-cell">
+                    Loading saved input reports...
+                  </td>
+                </tr>
+                <tr v-else-if="dayWiseEditableRows.length === 0">
+                  <td colspan="14" class="text-center readonly-cell">
+                    No saved input rows found for {{ formatDateDdMmYyyy(dayWiseDate) }}.
+                  </td>
+                </tr>
+                <tr
+                  v-for="(r, i) in dayWiseEditableRows"
+                  :key="r._editKey"
+                  :class="{ 'row-dirty': dirtyDayWiseIds.has(r._editKey) }"
+                >
+                  <td class="col-sl">{{ i + 1 }}</td>
+                  <td>
+                    <select
+                      v-model="r.lineNo"
+                      class="cell-select"
+                      @change="markDayWiseDirty(r)"
+                    >
+                      <option value="">Line</option>
+                      <option v-for="ln in allLineOptions" :key="ln" :value="ln">{{ ln }}</option>
+                    </select>
+                  </td>
+                  <td>{{ r.poNo }}</td>
+                  <td>{{ r.styleNo }}</td>
+                  <td>{{ r.item }}</td>
+                  <td>{{ r.factory }}</td>
+                  <td>{{ r.colorName }}</td>
+                  <td>
+                    <input
+                      v-model.number="r.dailyInputQty"
+                      type="number"
+                      min="0"
+                      step="1"
+                      class="cell-input"
+                      @wheel.prevent
+                      @focus="$event.target.select()"
+                      @input="markDayWiseDirty(r)"
+                    />
+                  </td>
+                  <td>
+                    <input
+                      v-model.number="r.orderQty"
+                      type="number"
+                      min="0"
+                      step="1"
+                      class="cell-input"
+                      @wheel.prevent
+                      @focus="$event.target.select()"
+                      @input="markDayWiseDirty(r)"
+                    />
+                  </td>
+                  <td class="text-right readonly-cell">{{ r.ttlInputQty.toLocaleString() }}</td>
+                  <td class="text-right readonly-cell">{{ r.inputBalanceQty.toLocaleString() }}</td>
+                  <td class="text-right readonly-cell">{{ r.ttlCuttingQty.toLocaleString() }}</td>
+                  <td
+                    class="text-center"
+                    :class="r.status === 'Completed' ? 'status-done' : 'status-pending'"
+                  >
+                    {{ r.status }}
+                  </td>
+                  <td>
+                    <input
+                      v-model="r.remarks"
+                      type="text"
+                      class="cell-input text-left"
+                      placeholder="Remarks"
+                      @input="markDayWiseDirty(r)"
+                    />
+                  </td>
+                </tr>
+              </tbody>
+              <tfoot v-if="dayWiseEditableRows.length > 0">
+                <tr class="total-row">
+                  <td colspan="7" class="text-right">TOTAL</td>
+                  <td class="text-right">{{ dayWiseTotals.daily.toLocaleString() }}</td>
+                  <td class="text-right">{{ dayWiseTotals.order.toLocaleString() }}</td>
+                  <td class="text-right">{{ dayWiseTotals.ttlInput.toLocaleString() }}</td>
+                  <td class="text-right">{{ dayWiseTotals.balance.toLocaleString() }}</td>
+                  <td class="text-right">{{ dayWiseTotals.ttlCut.toLocaleString() }}</td>
+                  <td colspan="2"></td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </div>
+      </section>
+    </div>
   </div>
 </template>
 
@@ -1085,7 +1532,8 @@ onMounted(async () => {
 .grid-wrap {
   width: 100%;
   max-height: calc(100vh - 220px);
-  min-height: 240px;
+  min-height: 0;
+  height: auto;
   overflow: auto;
   scrollbar-gutter: stable;
   background: #ffffff;
@@ -1122,6 +1570,10 @@ onMounted(async () => {
   font-size: 10.5px;
   font-variant-numeric: tabular-nums;
   overflow: hidden;
+}
+
+.row-dirty td {
+  background: #fffbeb;
 }
 
 .sticky-col {
@@ -1276,7 +1728,13 @@ onMounted(async () => {
   border: 1px solid #8fa3b8;
   font-size: 11px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .btn-outline {
@@ -1296,5 +1754,100 @@ onMounted(async () => {
 
 .text-center {
   text-align: center;
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 999;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(15, 23, 42, 0.48);
+}
+
+.modal-card {
+  width: min(1160px, 96vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  background: #ffffff;
+  border: 1px solid #8fa3b8;
+  box-shadow: 0 18px 40px rgba(15, 23, 42, 0.25);
+}
+
+.modal-close {
+  border: none;
+  background: transparent;
+  color: #ffffff;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 4px;
+}
+
+.modal-body {
+  padding: 8px;
+  background: #f3f6f9;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
+}
+
+.modal-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.modal-kpis {
+  color: #0f172a;
+}
+
+.modal-kpis strong {
+  color: #14532d;
+}
+
+.modal-grid {
+  min-height: 120px;
+  max-height: 62vh;
+}
+
+.modal-table {
+  min-width: 1020px;
+}
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: grid;
+  place-items: center;
+  padding: 12px;
+  background: rgba(15, 23, 42, 0.48);
+}
+
+.modal-card {
+  width: min(1160px, 96vw);
+  max-height: 88vh;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
 }
 </style>

@@ -3,8 +3,14 @@ import DashboardLayout from '@/components/layout/applayout.vue';
 import Dashboard from '@/views/Dashboard.vue';
 
 const routes = [
+
+    {
+        path: '', // This loads Dashboard.vue inside the layout's <RouterView /> at root '/'
+        name: 'login',
+        component: () => import('@/views/User/login.vue')
+      },
   {
-    path: '/',
+    path: '/Dashboard',
     component: DashboardLayout, // This renders your Sidebar + Header + Layout wrapper
     children: [
       {
