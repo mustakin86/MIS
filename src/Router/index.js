@@ -3,8 +3,14 @@ import DashboardLayout from '@/components/layout/applayout.vue';
 import Dashboard from '@/views/Dashboard.vue';
 
 const routes = [
+
   {
-    path: '/',
+    path: '', // This loads Dashboard.vue inside the layout's <RouterView /> at root '/'
+    name: 'login',
+    component: () => import('@/views/User/login.vue')
+  },
+  {
+    path: '/Dashboard',
     component: DashboardLayout, // This renders your Sidebar + Header + Layout wrapper
     children: [
       {
@@ -107,15 +113,20 @@ const routes = [
         name: 'AddMachine',
         component: () => import('@/views/machine_inventory/addMachine.vue')
       },
-       {
+      {
         path: '/DailyCutting',
         name: 'DailyCutting',
         component: () => import('@/views/DailyReport/DailyCutting.vue')
       },
-         {
+      {
         path: '/DailyInputReport',
         name: 'DailyInput',
         component: () => import('@/views/DailyReport/DailyInputReport.vue')
+      },
+      {
+        path: '/DailySewingQcPass',
+        name: 'DailySewingQcPass',
+        component: () => import('@/views/DailyReport/DailySewingQcPass.vue')
       },
       {
         path: '/Add_MC_Line_Wise',

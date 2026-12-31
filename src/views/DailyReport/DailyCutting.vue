@@ -27,6 +27,16 @@ const formatDateDdMmYyyy = (value) => {
   return `${dd}/${mm}/${yyyy}`;
 };
 
+const parseDateSortKey = (dateStr) => {
+  const s = String(dateStr || '').trim();
+  const dmy = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(s);
+  if (dmy) return Number(`${dmy[3]}${dmy[2]}${dmy[1]}`);
+  const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (iso) return Number(`${iso[1]}${iso[2]}${iso[3]}`);
+  const t = new Date(s).getTime();
+  return Number.isNaN(t) ? 0 : t;
+};
+
 const nextLocalSeq = () => {
   const current = Number(localStorage.getItem(UID_SEQ_KEY) || 0) + 1;
   localStorage.setItem(UID_SEQ_KEY, String(current));
@@ -53,7 +63,8 @@ const createEmptyRow = (prev = null) => ({
 
 const report = reactive({
   reportDate: new Date().toISOString().slice(0, 10),
-  section: 'Cutting',
+  section: 'Cutting-1',
+  workingHours: 8,
   rows: [createEmptyRow()]
 });
 
@@ -64,6 +75,9 @@ const poLoadError = ref('');
 const savedReports = ref([]);
 const isSaving = ref(false);
 const isMutatingRows = ref(false);
+
+const chartSectionFilter = ref('ALL');
+const hoveredBarIndex = ref(-1);
 
 const normalizeOrders = (rawOrders = []) =>
   rawOrders
@@ -449,6 +463,111 @@ const totalVariancePct = computed(() => {
   return (((totals.value.ttl - totals.value.order) / totals.value.order) * 100).toFixed(1);
 });
 
+const sectionOptions = computed(() => {
+  const set = new Set(['Cutting-1', 'Cutting-2']);
+  for (const rep of savedReports.value) {
+    if (rep.section) set.add(String(rep.section).trim());
+  }
+  return Array.from(set);
+});
+
+const dateWiseSeries = computed(() => {
+  const byDate = new Map();
+
+  for (const rep of savedReports.value) {
+    const sec = String(rep.section || 'Cutting').trim();
+    if (chartSectionFilter.value !== 'ALL' && sec !== chartSectionFilter.value) continue;
+
+    const dateLabel = formatDateDdMmYyyy(rep.reportDate || rep.ReportDate || '');
+    if (!dateLabel) continue;
+
+    const repDaily = (rep.rows || []).reduce(
+      (sum, r) => sum + (Number(r.dailyCuttingQty ?? r.DailyCuttingQty) || 0),
+      0
+    );
+    const hrs = Number(rep.workingHours ?? rep.Working_Hrs) || 0;
+
+    if (!byDate.has(dateLabel)) {
+      byDate.set(dateLabel, {
+        date: dateLabel,
+        sortKey: parseDateSortKey(dateLabel),
+        dailyCut: 0,
+        hours: 0,
+        entries: 0
+      });
+    }
+    const item = byDate.get(dateLabel);
+    item.dailyCut += repDaily;
+    item.hours += hrs;
+    item.entries += 1;
+  }
+
+  if (activeRows.value.length > 0) {
+    const draftDate = formatDateDdMmYyyy(report.reportDate);
+    if (chartSectionFilter.value === 'ALL' || report.section === chartSectionFilter.value) {
+      if (!byDate.has(draftDate)) {
+        byDate.set(draftDate, {
+          date: draftDate,
+          sortKey: parseDateSortKey(draftDate),
+          dailyCut: 0,
+          hours: 0,
+          entries: 0,
+          isDraft: true
+        });
+      }
+      const item = byDate.get(draftDate);
+      item.dailyCut += totals.value.daily;
+      item.hours += Number(report.workingHours) || 0;
+      item.isDraft = true;
+    }
+  }
+
+  return Array.from(byDate.values())
+    .sort((a, b) => a.sortKey - b.sortKey)
+    .slice(-14);
+});
+
+const chartMaxVal = computed(() => {
+  const max = dateWiseSeries.value.reduce((m, d) => Math.max(m, d.dailyCut), 0);
+  return max > 0 ? max : 100;
+});
+
+const chartLayout = computed(() => {
+  const series = dateWiseSeries.value;
+  const width = Math.max(540, series.length * 56 + 70);
+  const height = 210;
+  const padLeft = 54;
+  const padRight = 18;
+  const padTop = 22;
+  const padBottom = 38;
+  const plotW = width - padLeft - padRight;
+  const plotH = height - padTop - padBottom;
+  const step = series.length ? plotW / series.length : plotW;
+  const barW = Math.min(36, Math.max(14, step * 0.58));
+
+  const bars = series.map((d, i) => {
+    const ratio = d.dailyCut / chartMaxVal.value;
+    const h = Math.round(ratio * plotH);
+    const x = Math.round(padLeft + i * step + (step - barW) / 2);
+    const y = padTop + (plotH - h);
+    return {
+      ...d,
+      x,
+      y,
+      w: barW,
+      h,
+      cx: x + barW / 2
+    };
+  });
+
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map((t) => ({
+    value: Math.round(chartMaxVal.value * t),
+    y: Math.round(padTop + plotH * (1 - t))
+  }));
+
+  return { width, height, padLeft, padRight, padTop, padBottom, plotW, plotH, bars, ticks };
+});
+
 const focusCell = (tbody, rowIdx, colIdx) => {
   const tr = tbody?.children?.[rowIdx];
   if (!tr) return false;
@@ -496,8 +615,7 @@ const handleGridKeydown = (e) => {
       const pos = target.selectionStart ?? 0;
       const end = target.selectionEnd ?? 0;
       const len = target.value.length;
-      const atBoundary =
-        dir === -1 ? pos === 0 && end === 0 : pos === len && end === len;
+      const atBoundary = dir === -1 ? pos === 0 && end === 0 : pos === len && end === len;
       if (!atBoundary) return;
     }
 
@@ -524,6 +642,11 @@ const resetForm = ({ notify = true } = {}) => {
 const saveReport = async () => {
   if (activeRows.value.length === 0) {
     toast.warning('Enter at least one cutting row before saving.');
+    return;
+  }
+  const hours = Number(report.workingHours);
+  if (!Number.isFinite(hours) || hours <= 0) {
+    toast.warning('Enter valid Working Hours greater than 0.');
     return;
   }
   const invalidRow = activeRows.value.some(
@@ -555,6 +678,7 @@ const saveReport = async () => {
     id: createUid(),
     reportDate: formatDateDdMmYyyy(report.reportDate),
     section: report.section,
+    workingHours: hours,
     createdAt: new Date().toISOString(),
     totals: { ...totals.value, balance: balanceQty.value },
     rows: rowsWithTotals
@@ -581,14 +705,14 @@ const exportCsv = () => {
   }
   const formattedDate = formatDateDdMmYyyy(report.reportDate);
   const headers = [
-    '#', 'Date', 'Section', 'PO No', 'Style No', 'Item', 'Factory',
+    '#', 'Date', 'Section', 'Working Hours', 'PO No', 'Style No', 'Item', 'Factory',
     'Color Name', 'Daily Cutting Qty(pcs)', 'Order Qty (pcs)', 'Ttl Cutting Qty (pcs)',
     'Cutting Balance Qty(pcs)', 'Cutting(%)', 'Status', 'Remarks'
   ];
   const lines = [headers.join(',')];
   activeRows.value.forEach((r, idx) => {
     const vals = [
-      idx + 1, formattedDate, report.section, r.poNo, r.styleNo, r.item,
+      idx + 1, formattedDate, report.section, report.workingHours ?? '', r.poNo, r.styleNo, r.item,
       r.factory, r.colorName, Number(r.dailyCuttingQty) || 0, Number(r.orderQty) || 0,
       getTtlCuttingQty(r), getBalanceQty(r), getRowCuttingPct(r), getRowStatus(r), r.remarks
     ].map((v) => `"${String(v ?? '').replaceAll('"', '""')}"`);
@@ -614,56 +738,82 @@ onMounted(async () => {
   <div class="cut-page">
     <section class="cut-card">
       <div class="cut-topbar">
-        <span>Cutting Report · Daily Cutting Entry</span>
+        <span class="topbar-title">Cutting Report · Daily Cutting Entry</span>
         <div class="kpi-strip">
-          <span>Daily Cut: <strong>{{ totals.daily.toLocaleString() }}</strong></span>
-          <span>Order Qty: <strong>{{ totals.order.toLocaleString() }}</strong></span>
-          <span>Ttl Cut: <strong>{{ totals.ttl.toLocaleString() }}</strong></span>
-          <span>Balance: <strong>{{ balanceQty.toLocaleString() }}</strong> ({{ cutProgressPct }}%)</span>
+          <span class="kpi-item">Daily Cut: <strong>{{ totals.daily.toLocaleString() }}</strong></span>
+          <span class="kpi-item">Order Qty: <strong>{{ totals.order.toLocaleString() }}</strong></span>
+          <span class="kpi-item">Ttl Cut: <strong>{{ totals.ttl.toLocaleString() }}</strong></span>
+          <span class="kpi-item">Balance: <strong>{{ balanceQty.toLocaleString() }}</strong>
+            ({{ cutProgressPct }}%)</span>
         </div>
       </div>
 
       <form class="cut-form" @submit.prevent="saveReport">
         <div class="meta-row">
-          <label class="field">
-            <span>Date *</span>
+          <fieldset class="field-box">
+            <legend class="field-legend">Date *</legend>
             <input v-model="report.reportDate" type="date" class="ctrl" required />
-          </label>
-          <label class="field">
-            <span>Section</span>
+          </fieldset>
+
+          <fieldset class="field-box">
+            <legend class="field-legend">Section</legend>
             <select v-model="report.section" class="ctrl">
-              <option value="Cutting">Cutting</option>
+              <option value="Cutting-1">Cutting-1</option>
+              <option value="Cutting-2">Cutting-2</option>
             </select>
-          </label>
-          <div class="field align-end">
+          </fieldset>
+
+          <fieldset class="field-box field-box-sm">
+            <legend class="field-legend">Working Hours *</legend>
+            <input v-model.number="report.workingHours" type="number" min="0.5" step="0.5" placeholder="8.0"
+              class="ctrl ctrl-num" required />
+          </fieldset>
+
+          <div class="meta-actions">
             <button type="button" class="btn btn-outline" :disabled="isLoadingPos"
               @click="fetchOrderMasterPos({ notify: true })">
               {{ isLoadingPos ? 'Loading POs...' : 'Reload POs' }}
             </button>
+            <button type="button" class="btn btn-outline" @click="exportCsv">Export CSV</button>
           </div>
-          <button type="button" class="btn btn-outline" @click="exportCsv">Export CSV</button>
         </div>
 
         <div v-if="poLoadError" class="err-banner">{{ poLoadError }}</div>
 
         <div class="grid-wrap" @keydown="handleGridKeydown">
           <table class="cut-table">
+            <colgroup>
+              <col style="width: 40px" />
+              <col style="width: 125px" />
+              <col style="width: 120px" />
+              <col style="width: 105px" />
+              <col style="width: 110px" />
+              <col style="width: 115px" />
+              <col style="width: 110px" />
+              <col style="width: 105px" />
+              <col style="width: 115px" />
+              <col style="width: 120px" />
+              <col style="width: 85px" />
+              <col style="width: 85px" />
+              <col style="width: 150px" />
+              <col style="width: 68px" />
+            </colgroup>
             <thead>
               <tr>
-                <th class="col-sl">#</th>
+                <th class="col-sl th-center">#</th>
                 <th>PO No</th>
                 <th>Style No</th>
                 <th>Item</th>
                 <th>Factory</th>
                 <th>Color Name</th>
-                <th>Daily Cutting Qty(pcs)</th>
-                <th>Order Qty (pcs)</th>
-                <th>Ttl Cutting Qty (pcs)</th>
-                <th>Cutting Balance Qty(pcs)</th>
-                <th>Cutting(%)</th>
-                <th>Status</th>
+                <th class="th-num">Daily Cutting Qty(pcs)</th>
+                <th class="th-num">Order Qty (pcs)</th>
+                <th class="th-num">Ttl Cutting Qty (pcs)</th>
+                <th class="th-num">Cutting Balance Qty(pcs)</th>
+                <th class="th-num">Cutting(%)</th>
+                <th class="th-center">Status</th>
                 <th>Remarks</th>
-                <th class="col-act">Row</th>
+                <th class="col-act th-center">Row</th>
               </tr>
             </thead>
             <tbody>
@@ -684,7 +834,8 @@ onMounted(async () => {
                 <td>
                   <select v-model="row.item" class="cell-select" :disabled="!row.styleNo" @change="onItemChange(row)">
                     <option value="">Select Item</option>
-                    <option v-for="it in getItemsForStyle(row.poNo, row.styleNo)" :key="it" :value="it">{{ it }}
+                    <option v-for="it in getItemsForStyle(row.poNo, row.styleNo)" :key="it" :value="it">
+                      {{ it }}
                     </option>
                   </select>
                 </td>
@@ -733,10 +884,12 @@ onMounted(async () => {
                   <input v-model="row.remarks" type="text" class="cell-input text-left" placeholder="Remarks"
                     @input="ensureTrailingRow" />
                 </td>
-                <td class="text-center row-acts">
+                <td class="col-act row-acts">
                   <button type="button" class="mini-btn" title="Add 1 row below" @click="addRowAfter(idx)">+1</button>
                   <button type="button" class="mini-btn mini-del" :disabled="report.rows.length <= 1" title="Remove row"
-                    @click="removeRow(idx)">×</button>
+                    @click="removeRow(idx)">
+                    ×
+                  </button>
                 </td>
               </tr>
             </tbody>
@@ -756,7 +909,10 @@ onMounted(async () => {
         </div>
 
         <div class="action-bar">
-          <div class="msg-wrap"></div>
+          <div class="msg-wrap">
+            <span>Rows: <strong>{{ activeRows.length }}</strong> · Hours:
+              <strong>{{ report.workingHours ?? 0 }}</strong></span>
+          </div>
           <div class="btns">
             <button type="button" class="btn btn-outline" @click="resetForm()">Clear</button>
             <button type="submit" class="btn btn-green" :disabled="isSaving">
@@ -765,6 +921,65 @@ onMounted(async () => {
           </div>
         </div>
       </form>
+    </section>
+
+    <section class="cut-card">
+      <div class="cut-topbar chart-topbar">
+        <span class="topbar-title">Date-Wise Cutting Qty Bar Chart (Last 14 Dates)</span>
+        <div class="chart-controls">
+          <label class="chart-filter">
+            Section:
+            <select v-model="chartSectionFilter" class="chart-select">
+              <option value="ALL">All Sections</option>
+              <option v-for="sec in sectionOptions" :key="sec" :value="sec">{{ sec }}</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <div class="chart-body">
+        <div v-if="dateWiseSeries.length === 0" class="chart-empty">
+          No saved or active cutting data available for the chart.
+        </div>
+
+        <div v-else class="chart-scroll">
+          <svg :viewBox="`0 0 ${chartLayout.width} ${chartLayout.height}`" class="bar-svg" role="img"
+            aria-label="Date-wise daily cutting quantity bar chart">
+            <g v-for="t in chartLayout.ticks" :key="t.value">
+              <line :x1="chartLayout.padLeft" :x2="chartLayout.width - chartLayout.padRight" :y1="t.y" :y2="t.y"
+                stroke="#e2e8f0" stroke-dasharray="3 3" />
+              <text :x="chartLayout.padLeft - 6" :y="t.y + 3" text-anchor="end" class="chart-axis-text">
+                {{ t.value.toLocaleString() }}
+              </text>
+            </g>
+
+            <line :x1="chartLayout.padLeft" :x2="chartLayout.width - chartLayout.padRight"
+              :y1="chartLayout.padTop + chartLayout.plotH" :y2="chartLayout.padTop + chartLayout.plotH"
+              stroke="#8fa3b8" />
+
+            <g v-for="(bar, idx) in chartLayout.bars" :key="bar.date" @mouseenter="hoveredBarIndex = idx"
+              @mouseleave="hoveredBarIndex = -1">
+              <rect :x="bar.x" :y="bar.y" :width="bar.w" :height="Math.max(2, bar.h)"
+                :fill="bar.isDraft ? '#16a34a' : hoveredBarIndex === idx ? '#14532d' : '#217346'"
+                :stroke="bar.isDraft ? '#14532d' : 'none'" :stroke-dasharray="bar.isDraft ? '3 2' : 'none'" rx="1" />
+              <text :x="bar.cx" :y="bar.y - 4" text-anchor="middle" class="chart-val-text">
+                {{ bar.dailyCut.toLocaleString() }}
+              </text>
+              <text :x="bar.cx" :y="chartLayout.padTop + chartLayout.plotH + 14" text-anchor="middle"
+                class="chart-date-text">
+                {{ bar.date.slice(0, 5) }}
+              </text>
+              <text v-if="bar.hours > 0" :x="bar.cx" :y="chartLayout.padTop + chartLayout.plotH + 26"
+                text-anchor="middle" class="chart-hrs-text">
+                {{ bar.hours }}h
+              </text>
+              <title>
+                {{ `${bar.date}: ${bar.dailyCut.toLocaleString()} pcs (${bar.hours} hrs)${bar.isDraft ? ' [Draft]' : ''}` }}
+              </title>
+            </g>
+          </svg>
+        </div>
+      </div>
     </section>
   </div>
 </template>
@@ -789,20 +1004,29 @@ onMounted(async () => {
   flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
-  gap: 8px;
-  padding: 5px 10px;
+  gap: 8px 14px;
+  padding: 6px 10px;
   background: #217346;
   color: #ffffff;
   font-weight: 700;
   font-size: 11.5px;
 }
 
+.topbar-title {
+  white-space: nowrap;
+}
+
 .kpi-strip {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
+  align-items: center;
+  gap: 12px;
   font-weight: 500;
   color: #dcfce7;
+}
+
+.kpi-item {
+  white-space: nowrap;
 }
 
 .kpi-strip strong {
@@ -819,42 +1043,81 @@ onMounted(async () => {
 }
 
 .meta-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(150px, 190px)) auto;
+  align-items: end;
+  gap: 8px 10px;
 }
 
-.field {
+.field-box {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  min-width: 170px;
+  gap: 3px;
+  min-width: 0;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
 }
 
-.field.align-end {
-  justify-content: flex-end;
+.field-box-sm {
+  max-width: 170px;
 }
 
-.field span {
+.field-legend {
+  float: left;
+  width: 100%;
+  padding: 0;
+  margin: 0;
   font-size: 10px;
   font-weight: 700;
   text-transform: uppercase;
   color: #334155;
+  line-height: 1.2;
+  white-space: nowrap;
 }
 
 .ctrl {
+  width: 100%;
   height: 26px;
-  padding: 0 6px;
+  padding: 0 7px;
   border: 1px solid #8fa3b8;
   background: #ffffff;
   font-size: 11.5px;
   box-sizing: border-box;
+  font-variant-numeric: tabular-nums;
+}
+
+.ctrl-num {
+  text-align: right;
 }
 
 .ctrl:focus {
   outline: 2px solid #217346;
   outline-offset: -1px;
+}
+
+.meta-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  height: 26px;
+}
+
+@media (max-width: 900px) {
+  .meta-row {
+    grid-template-columns: repeat(2, minmax(140px, 1fr));
+  }
+
+  .field-box-sm {
+    max-width: none;
+  }
+
+  .meta-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+  }
 }
 
 .err-banner {
@@ -866,17 +1129,39 @@ onMounted(async () => {
 }
 
 .grid-wrap {
-  max-height: 420px;
-  overflow: auto;
-  scrollbar-gutter: stable;
+  height: 270px;
+  overflow-y: scroll;
+  overflow-x: scroll;
+  scrollbar-gutter: stable both-edges;
   background: #ffffff;
   border: 1px solid #8fa3b8;
   scrollbar-width: thin;
-  scrollbar-color: #8fa3b8 #eef2f6;
+  scrollbar-color: #64748b #e2e8f0;
+}
+
+.grid-wrap::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.grid-wrap::-webkit-scrollbar-track {
+  background: #e2e8f0;
+}
+
+.grid-wrap::-webkit-scrollbar-thumb {
+  background: #8fa3b8;
+  border: 2px solid #e2e8f0;
+  border-radius: 2px;
+}
+
+.grid-wrap::-webkit-scrollbar-thumb:hover {
+  background: #64748b;
 }
 
 .cut-table {
   width: 100%;
+  min-width: 1380px;
+  table-layout: fixed;
   border-collapse: collapse;
 }
 
@@ -884,12 +1169,51 @@ onMounted(async () => {
   position: sticky;
   top: 0;
   z-index: 2;
-  padding: 5px 6px;
+  padding: 4px 6px;
   background: #d9e1f2;
   border: 1px solid #9bb0c6;
   font-size: 10.5px;
   text-transform: uppercase;
+  text-align: left;
+  vertical-align: middle;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cut-table thead th.th-num {
+  text-align: right;
+}
+
+.cut-table thead th.th-center {
+  text-align: center;
+}
+
+.cut-table thead th.col-sl,
+.cut-table tbody td.col-sl,
+.cut-table tfoot td:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+}
+
+.cut-table thead th.col-sl {
+  z-index: 4;
+}
+
+.cut-table thead th.col-act,
+.cut-table tbody td.col-act,
+.cut-table tbody td.row-acts {
+  position: sticky;
+  right: 0;
+  background: #ffffff;
+  z-index: 3;
+  box-shadow: -1px 0 0 #cbd5e1;
+}
+
+.cut-table thead th.col-act {
+  background: #d9e1f2;
+  z-index: 4;
 }
 
 .cut-table td {
@@ -897,35 +1221,44 @@ onMounted(async () => {
   height: 26px;
   padding: 0 4px;
   font-size: 11.5px;
+  vertical-align: middle;
   font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .col-sl {
-  width: 36px;
+  width: 40px;
   text-align: center;
   background: #e9eef5;
   font-weight: 700;
 }
 
 .col-act {
-  width: 62px;
+  width: 68px;
+  text-align: center;
 }
 
 .row-acts {
-  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 26px;
 }
 
 .mini-btn {
   height: 20px;
-  min-width: 22px;
+  min-width: 24px;
   padding: 0 4px;
   border: 1px solid #8fa3b8;
   background: #ffffff;
   color: #0f172a;
   font-size: 10.5px;
   font-weight: 700;
+  line-height: 1;
   cursor: pointer;
-  margin-right: 2px;
 }
 
 .mini-del {
@@ -942,25 +1275,27 @@ onMounted(async () => {
 .cell-input,
 .cell-select {
   width: 100%;
-  min-width: 105px;
+  min-width: 0;
   height: 25px;
   border: none;
   background: transparent;
   padding: 0 4px;
   font-size: 11.5px;
-  text-align: right;
+  line-height: 25px;
   box-sizing: border-box;
+  font-variant-numeric: tabular-nums;
+}
+
+.cell-input[type='number'] {
+  text-align: right;
+  -moz-appearance: textfield;
+  appearance: textfield;
 }
 
 .cell-input[type='number']::-webkit-inner-spin-button,
 .cell-input[type='number']::-webkit-outer-spin-button {
   -webkit-appearance: none;
   margin: 0;
-}
-
-.cell-input[type='number'] {
-  -moz-appearance: textfield;
-  appearance: textfield;
 }
 
 .cell-input.text-left,
@@ -1007,6 +1342,7 @@ onMounted(async () => {
 .total-row td {
   position: sticky;
   bottom: 0;
+  z-index: 2;
   background: #e2efda;
   border-top: 1.5px solid #217346;
   font-weight: 700;
@@ -1021,6 +1357,11 @@ onMounted(async () => {
   gap: 8px;
 }
 
+.msg-wrap {
+  font-size: 11px;
+  color: #475569;
+}
+
 .btns {
   display: flex;
   gap: 6px;
@@ -1028,11 +1369,13 @@ onMounted(async () => {
 }
 
 .btn {
-  height: 27px;
-  padding: 0 11px;
+  height: 26px;
+  padding: 0 12px;
   border: 1px solid #8fa3b8;
   font-size: 11.5px;
   font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -1045,6 +1388,91 @@ onMounted(async () => {
   background: #217346;
   border-color: #185734;
   color: #ffffff;
+}
+
+.chart-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chart-filter {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 500;
+  color: #dcfce7;
+}
+
+.chart-select {
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid #8fa3b8;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 11px;
+}
+
+.chart-body {
+  padding: 8px;
+  background: #f8fafc;
+}
+
+.chart-empty {
+  padding: 20px;
+  text-align: center;
+  color: #64748b;
+  font-size: 11.5px;
+}
+
+.chart-scroll {
+  overflow-x: scroll;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  padding: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: #64748b #e2e8f0;
+}
+
+.chart-scroll::-webkit-scrollbar {
+  height: 10px;
+}
+
+.chart-scroll::-webkit-scrollbar-track {
+  background: #e2e8f0;
+}
+
+.chart-scroll::-webkit-scrollbar-thumb {
+  background: #8fa3b8;
+  border: 2px solid #e2e8f0;
+  border-radius: 2px;
+}
+
+.bar-svg {
+  display: block;
+  width: 100%;
+  min-width: 540px;
+  height: 180px;
+}
+
+.chart-axis-text,
+.chart-date-text {
+  font-size: 9.5px;
+  fill: #475569;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-val-text {
+  font-size: 9.5px;
+  font-weight: 700;
+  fill: #14532d;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-hrs-text {
+  font-size: 8.5px;
+  fill: #64748b;
+  font-variant-numeric: tabular-nums;
 }
 
 .text-right {
