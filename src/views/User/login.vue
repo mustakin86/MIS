@@ -4,10 +4,11 @@
       <!-- LEFT BRAND PANEL -->
       <aside class="brand-panel" aria-hidden="true">
         <div class="brand-top">
-          <div class="brand-mark">M</div>
+          <div class="brand-mark">
+            <img :src="misLogo" alt="MIS logo" class="brand-logo" />
+          </div>
           <div>
-            <span class="brand-tag">GMIS SUITE</span>
-            <p class="brand-sub">Garment MIS</p>
+            <span class="brand-tag">MIS</span>
           </div>
         </div>
 
@@ -17,9 +18,9 @@
         </div>
 
         <ul class="brand-highlights">
-          <li><span class="dot" /><span>Sewing &amp; NPT tracking</span></li>
-          <li><span class="dot" /><span>Role-based sheet sync</span></li>
-          <li><span class="dot" /><span>Order &amp; capacity planning</span></li>
+          <li><span class="dot"></span><span>Sewing &amp; NPT tracking</span></li>
+          <li><span class="dot"></span><span>Role-based sheet sync</span></li>
+          <li><span class="dot"></span><span>Order &amp; capacity planning</span></li>
         </ul>
       </aside>
 
@@ -27,7 +28,9 @@
       <main class="auth-card">
         <div class="card-head">
           <div class="mobile-brand">
-            <span class="brand-mark sm">M</span>
+            <span class="brand-mark sm">
+              <img :src="misLogo" alt="MIS logo" class="brand-logo" />
+            </span>
             <span>MIS</span>
           </div>
           <h1>Sign in</h1>
@@ -61,6 +64,8 @@
               <button
                 type="button"
                 class="ghost-toggle"
+                :aria-label="showPassword ? 'Hide password' : 'Show password'"
+                :aria-pressed="showPassword"
                 @click="showPassword = !showPassword"
               >
                 {{ showPassword ? 'Hide' : 'Show' }}
@@ -81,7 +86,7 @@
           </div>
 
           <button type="submit" class="primary-btn" :disabled="loading">
-            <span v-if="loading" class="spinner" aria-hidden="true" />
+            <span v-if="loading" class="spinner" aria-hidden="true"></span>
             <span>{{ loading ? 'Signing in...' : 'Sign In' }}</span>
           </button>
         </form>
@@ -94,11 +99,13 @@
 import { ref, onMounted } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import { isAuthenticated } from '@/router';
+import { dbAPI as UserAPI } from '@/services/auth/user_api.js';
+import misLogo from '@/assets/mis_logo.webp';
 
 const AUTH_TOKEN_KEY = 'auth_token';
 const AUTH_USER_KEY = 'auth_user';
 
-const DEPLOYED_URL =
+const FALLBACK_SCRIPT_URL =
   import.meta.env.VITE_USERS_SCRIPT_URL ||
   'https://script.google.com/macros/s/AKfycbwtEzqbGRzeozDY93fm0dM2FYc2Or6HADYoomSIAf_lm5jCvqyhoJSk0R9-kVIhLzOUOg/exec';
 
@@ -113,6 +120,23 @@ const showPassword = ref(false);
 const loading = ref(false);
 const errorMessage = ref('');
 const successMessage = ref('');
+
+function resolveEndpoint() {
+  if (typeof UserAPI === 'string' && UserAPI.trim()) {
+    return UserAPI.trim();
+  }
+  if (UserAPI && typeof UserAPI === 'object') {
+    const candidate = UserAPI.url || UserAPI.endpoint || UserAPI.baseUrl;
+    if (typeof candidate === 'string' && candidate.trim()) {
+      return candidate.trim();
+    }
+  }
+  return FALLBACK_SCRIPT_URL;
+}
+
+function getStorage() {
+  return rememberMe.value ? window.localStorage : window.sessionStorage;
+}
 
 function getRedirectTarget() {
   const raw = route.query?.redirect;
@@ -138,23 +162,34 @@ function persistAuthSession(payload, fallbackIdentifier) {
     data.token ||
     data.accessToken ||
     data.access_token ||
-    (isBooleanTrue || data.success === true ? `session_${Date.now()}` : null);
+    (isBooleanTrue || data.success === true || data.ok === true
+      ? `session_${Date.now()}`
+      : null);
 
   const rawUser = data.user || data.data?.user || null;
-  const user = rawUser && typeof rawUser === 'object'
-    ? {
-        ...rawUser,
-        id: rawUser.id || rawUser.user_id || fallbackIdentifier,
-        email: rawUser.email || (fallbackIdentifier.includes('@') ? fallbackIdentifier : undefined),
-        username: rawUser.username || (!fallbackIdentifier.includes('@') ? fallbackIdentifier : undefined)
-      }
-    : (token
+  const user =
+    rawUser && typeof rawUser === 'object'
+      ? {
+          ...rawUser,
+          id: rawUser.id || rawUser.user_id || fallbackIdentifier,
+          email:
+            rawUser.email ||
+            (fallbackIdentifier.includes('@') ? fallbackIdentifier : undefined),
+          username:
+            rawUser.username ||
+            (!fallbackIdentifier.includes('@') ? fallbackIdentifier : undefined)
+        }
+      : token
         ? {
             id: fallbackIdentifier,
-            email: fallbackIdentifier.includes('@') ? fallbackIdentifier : undefined,
-            username: !fallbackIdentifier.includes('@') ? fallbackIdentifier : undefined
+            email: fallbackIdentifier.includes('@')
+              ? fallbackIdentifier
+              : undefined,
+            username: !fallbackIdentifier.includes('@')
+              ? fallbackIdentifier
+              : undefined
           }
-        : null);
+        : null;
 
   const hasIdentity = Boolean(
     user && (user.id || user.user_id || user.email || user.username || user.name)
@@ -164,13 +199,29 @@ function persistAuthSession(payload, fallbackIdentifier) {
     return false;
   }
 
-  localStorage.setItem(AUTH_TOKEN_KEY, String(token));
-  localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user));
+  const storage = getStorage();
+  const otherStorage =
+    storage === window.localStorage ? window.sessionStorage : window.localStorage;
+
+  storage.setItem(AUTH_TOKEN_KEY, String(token));
+  storage.setItem(AUTH_USER_KEY, JSON.stringify(user));
+
+  if (storage !== window.localStorage) {
+    window.localStorage.setItem(AUTH_TOKEN_KEY, String(token));
+    window.localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user));
+  }
+  otherStorage.removeItem(AUTH_TOKEN_KEY);
+
   return true;
 }
 
 async function postToAppsScript(bodyObj) {
-  const response = await fetch(DEPLOYED_URL, {
+  const endpoint = resolveEndpoint();
+  if (!endpoint) {
+    throw new Error('Auth API endpoint is not configured.');
+  }
+
+  const response = await fetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
     redirect: 'follow',
@@ -227,6 +278,7 @@ async function handleLogin() {
       return;
     }
 
+    successMessage.value = 'Signed in. Redirecting...';
     await router.replace(getRedirectTarget());
   } catch (err) {
     console.error('Login error:', err);
@@ -286,39 +338,42 @@ onMounted(() => {
 }
 
 .brand-mark {
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.16);
-  border: 1px solid rgba(255, 255, 255, 0.24);
+  width: 44px;
+  height: 44px;
+  padding: 5px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  box-shadow: 0 6px 16px rgba(10, 28, 18, 0.22);
   display: grid;
   place-items: center;
-  font-weight: 700;
-  font-size: 16px;
+  overflow: hidden;
+  box-sizing: border-box;
 }
 
 .brand-mark.sm {
-  width: 28px;
-  height: 28px;
-  font-size: 13px;
-  border-radius: 8px;
-  background: #2f6b44;
-  color: #fff;
-  border: none;
+  width: 34px;
+  height: 34px;
+  padding: 4px;
+  border-radius: 9px;
+  background: #f4f8f5;
+  border: 1px solid #d1dfd6;
+  box-shadow: none;
+}
+
+.brand-logo {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
 }
 
 .brand-tag {
   display: block;
-  font-size: 10px;
-  letter-spacing: 0.12em;
-  font-weight: 700;
-  opacity: 0.85;
-}
-
-.brand-sub {
-  margin: 1px 0 0;
   font-size: 12px;
-  opacity: 0.9;
+  letter-spacing: 0.14em;
+  font-weight: 700;
+  opacity: 0.95;
 }
 
 .brand-copy h2 {
@@ -369,7 +424,7 @@ onMounted(() => {
 .mobile-brand {
   display: none;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   font-weight: 700;
   font-size: 14px;
   color: #1b4332;

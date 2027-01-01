@@ -1,0 +1,1 @@
+import{O as e,P as t,S as n,y as r}from"./index-DzgmyOUe.js";e();var i={class:`container-fluid`},a={__name:`Dashboard`,setup(e){return(e,a)=>(t(),n(`div`,i,[...a[0]||=[r(`h2`,{class:`mb-2`},`Dashboard`,-1),r(`p`,null,`Welcome to the GMIS Suite Dashboard.`,-1)]]))}};export{a as default};
