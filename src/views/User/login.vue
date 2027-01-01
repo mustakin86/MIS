@@ -98,7 +98,7 @@
 <script setup>
 import { ref, onMounted } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
-import { isAuthenticated } from '@/router';
+import { isAuthenticated } from '@/Router';
 import { dbAPI as UserAPI } from '@/services/auth/user_api.js';
 import misLogo from '@/assets/mis_logo.webp';
 
