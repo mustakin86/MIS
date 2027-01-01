@@ -1,4 +1,6 @@
-const DEPLOYED_URL = 'https://script.google.com/macros/s/AKfycbxfw6Mpnps160f9M5hnJBvKOiDeGDsw41sYwyY4gkjLwMQ4ZszocHh19JB-0VWQH1jP/exec';
+const DEPLOYED_URL =
+  import.meta.env.VITE_UNIT_LINE_API_URL ||
+  'https://script.google.com/macros/s/AKfycbxfw6Mpnps160f9M5hnJBvKOiDeGDsw41sYwyY4gkjLwMQ4ZszocHh19JB-0VWQH1jP/exec';
 
 export const dbAPI = {
   async readRecords(sheetName = 'Unit_line_No') {
@@ -135,3 +137,7 @@ export const dbAPI = {
     return this.createRecord(sheetName, data);
   }
 };
+
+// Added to fix [IMPORT_IS_UNDEFINED] warnings in DailyInputReport.vue & DailySewingQcPass.vue
+export const unitLineAPI = dbAPI;
+export default dbAPI;

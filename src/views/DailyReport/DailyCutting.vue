@@ -1129,7 +1129,7 @@ onMounted(async () => {
 }
 
 .grid-wrap {
-  height: 270px;
+  height:auto;
   overflow-y: scroll;
   overflow-x: scroll;
   scrollbar-gutter: stable both-edges;

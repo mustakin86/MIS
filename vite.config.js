@@ -8,9 +8,16 @@ export default defineConfig({
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url))
     }
-  }, // <-- Added missing comma here
+  },
   server: {
     port: 3000,
     strictPort: true,
+    proxy: {
+      '/api': {
+        target: 'http://localhost:5000', // Replace with your backend URL/port
+        changeOrigin: true,
+        secure: false
+      }
+    }
   }
 })

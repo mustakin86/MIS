@@ -1,381 +1,550 @@
-<script setup>
-import { reactive, ref } from 'vue';
-import { useRouter, useRoute } from 'vue-router';
-import { useToast } from 'vue-toast-notification';
-
-const router = useRouter();
-const route = useRoute();
-const toast = useToast();
-
-const AUTH_STORAGE_KEY = 'mis_auth_session_v1';
-
-const form = reactive({
-  identifier: '', // email or user ID (e.g. USR-0001)
-  password: '',
-  rememberMe: true
-});
-
-const showPassword = ref(false);
-const isSubmitting = ref(false);
-const errorMessage = ref('');
-
-const handleLogin = async () => {
-  errorMessage.value = '';
-
-  const identifier = form.identifier.trim();
-  if (!identifier || !form.password) {
-    errorMessage.value = 'Please enter both Email / User ID and Password.';
-    return;
-  }
-
-  isSubmitting.value = true;
-  try {
-    // Replace with your real auth API call (e.g. Laravel Sanctum / GAS endpoint)
-    await new Promise((resolve) => setTimeout(resolve, 400));
-
-    const session = {
-      user: identifier,
-      role: 'Admin',
-      loggedInAt: new Date().toISOString()
-    };
-
-    if (form.rememberMe) {
-      localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(session));
-    } else {
-      sessionStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(session));
-    }
-
-    toast.success('Signed in to MIS.');
-    const redirectTo = typeof route.query.redirect === 'string' ? route.query.redirect : '/';
-    await router.push(redirectTo);
-  } catch (err) {
-    const msg = err?.message || 'Invalid credentials. Please try again.';
-    errorMessage.value = msg;
-    toast.error(msg);
-  } finally {
-    isSubmitting.value = false;
-  }
-};
-</script>
-
 <template>
-  <div class="login-page">
-    <!-- Subtle ambient orbs for frosted glass refraction -->
-    <div class="ambient-orb orb-emerald" aria-hidden="true"></div>
-    <div class="ambient-orb orb-teal" aria-hidden="true"></div>
-    <div class="ambient-orb orb-slate" aria-hidden="true"></div>
-
-    <section class="login-card">
-      <div class="login-topbar">
-        <span class="brand-badge">M</span>
-        <div>
-          <h1 class="login-title">MIS Sign In</h1>
-          <p class="login-subtitle">Ready-Made Garments · IE &amp; Planning</p>
-        </div>
-      </div>
-
-      <form class="login-form" @submit.prevent="handleLogin" novalidate>
-        <div v-if="errorMessage" class="err-banner" role="alert">
-          {{ errorMessage }}
-        </div>
-
-        <label class="field">
-          <span>Email or User ID *</span>
-          <input
-            v-model="form.identifier"
-            type="text"
-            class="ctrl"
-            placeholder="e.g. USR-0001 or name@company.com"
-            autocomplete="username"
-            required
-          />
-        </label>
-
-        <label class="field">
-          <span>Password *</span>
-          <div class="password-wrap">
-            <input
-              v-model="form.password"
-              :type="showPassword ? 'text' : 'password'"
-              class="ctrl ctrl-password"
-              placeholder="Enter password"
-              autocomplete="current-password"
-              required
-            />
-            <button
-              type="button"
-              class="toggle-btn"
-              @click="showPassword = !showPassword"
-            >
-              {{ showPassword ? 'Hide' : 'Show' }}
-            </button>
+  <div class="auth-shell">
+    <div class="auth-layout">
+      <!-- LEFT BRAND PANEL -->
+      <aside class="brand-panel" aria-hidden="true">
+        <div class="brand-top">
+          <div class="brand-mark">M</div>
+          <div>
+            <span class="brand-tag">GMIS SUITE</span>
+            <p class="brand-sub">Garment MIS</p>
           </div>
-        </label>
-
-        <div class="meta-row">
-          <label class="check-label">
-            <input v-model="form.rememberMe" type="checkbox" />
-            <span>Remember me</span>
-          </label>
         </div>
 
-        <button type="submit" class="btn btn-green" :disabled="isSubmitting">
-          {{ isSubmitting ? 'Signing in...' : 'Sign In' }}
-        </button>
-      </form>
-    </section>
+        <div class="brand-copy">
+          <h2>Cut to dispatch,<br />in one view.</h2>
+          <p>IE, OB &amp; SMV libraries, line monitoring, and daily reports.</p>
+        </div>
+
+        <ul class="brand-highlights">
+          <li><span class="dot" /><span>Sewing &amp; NPT tracking</span></li>
+          <li><span class="dot" /><span>Role-based sheet sync</span></li>
+          <li><span class="dot" /><span>Order &amp; capacity planning</span></li>
+        </ul>
+      </aside>
+
+      <!-- RIGHT AUTH CARD -->
+      <main class="auth-card">
+        <div class="card-head">
+          <div class="mobile-brand">
+            <span class="brand-mark sm">M</span>
+            <span>MIS</span>
+          </div>
+          <h1>Sign in</h1>
+          <p>User ID or work email. New accounts are created by an admin.</p>
+        </div>
+
+        <form class="auth-form" @submit.prevent="handleLogin" novalidate>
+          <label class="field">
+            <span>Email or User ID</span>
+            <div class="input-wrap">
+              <input
+                v-model.trim="identifier"
+                type="text"
+                autocomplete="username"
+                placeholder="U001 or name@company.com"
+                required
+              />
+            </div>
+          </label>
+
+          <label class="field">
+            <span>Password</span>
+            <div class="input-wrap has-action">
+              <input
+                v-model="password"
+                :type="showPassword ? 'text' : 'password'"
+                autocomplete="current-password"
+                placeholder="Enter password"
+                required
+              />
+              <button
+                type="button"
+                class="ghost-toggle"
+                @click="showPassword = !showPassword"
+              >
+                {{ showPassword ? 'Hide' : 'Show' }}
+              </button>
+            </div>
+          </label>
+
+          <label class="checkbox-row">
+            <input v-model="rememberMe" type="checkbox" />
+            <span>Remember device</span>
+          </label>
+
+          <div v-if="errorMessage" class="alert alert-error" role="alert">
+            {{ errorMessage }}
+          </div>
+          <div v-if="successMessage" class="alert alert-success" role="status">
+            {{ successMessage }}
+          </div>
+
+          <button type="submit" class="primary-btn" :disabled="loading">
+            <span v-if="loading" class="spinner" aria-hidden="true" />
+            <span>{{ loading ? 'Signing in...' : 'Sign In' }}</span>
+          </button>
+        </form>
+      </main>
+    </div>
   </div>
 </template>
 
+<script setup>
+import { ref, onMounted } from 'vue';
+import { useRouter, useRoute } from 'vue-router';
+import { isAuthenticated } from '@/router';
+
+const AUTH_TOKEN_KEY = 'auth_token';
+const AUTH_USER_KEY = 'auth_user';
+
+const DEPLOYED_URL =
+  import.meta.env.VITE_USERS_SCRIPT_URL ||
+  'https://script.google.com/macros/s/AKfycbwtEzqbGRzeozDY93fm0dM2FYc2Or6HADYoomSIAf_lm5jCvqyhoJSk0R9-kVIhLzOUOg/exec';
+
+const router = useRouter();
+const route = useRoute();
+
+const identifier = ref('');
+const password = ref('');
+const rememberMe = ref(true);
+const showPassword = ref(false);
+
+const loading = ref(false);
+const errorMessage = ref('');
+const successMessage = ref('');
+
+function getRedirectTarget() {
+  const raw = route.query?.redirect;
+  if (typeof raw !== 'string' || !raw.trim()) {
+    return '/dashboard';
+  }
+  const cleaned = raw.trim();
+  if (!cleaned.startsWith('/') || cleaned.startsWith('//')) {
+    return '/dashboard';
+  }
+  if (cleaned === '/Dashboard') return '/dashboard';
+  if (cleaned.startsWith('/Dashboard/')) {
+    return cleaned.replace(/^\/Dashboard/, '/dashboard');
+  }
+  return cleaned;
+}
+
+function persistAuthSession(payload, fallbackIdentifier) {
+  const isBooleanTrue = payload === true;
+  const data = payload && typeof payload === 'object' ? payload : {};
+
+  const token =
+    data.token ||
+    data.accessToken ||
+    data.access_token ||
+    (isBooleanTrue || data.success === true ? `session_${Date.now()}` : null);
+
+  const rawUser = data.user || data.data?.user || null;
+  const user = rawUser && typeof rawUser === 'object'
+    ? {
+        ...rawUser,
+        id: rawUser.id || rawUser.user_id || fallbackIdentifier,
+        email: rawUser.email || (fallbackIdentifier.includes('@') ? fallbackIdentifier : undefined),
+        username: rawUser.username || (!fallbackIdentifier.includes('@') ? fallbackIdentifier : undefined)
+      }
+    : (token
+        ? {
+            id: fallbackIdentifier,
+            email: fallbackIdentifier.includes('@') ? fallbackIdentifier : undefined,
+            username: !fallbackIdentifier.includes('@') ? fallbackIdentifier : undefined
+          }
+        : null);
+
+  const hasIdentity = Boolean(
+    user && (user.id || user.user_id || user.email || user.username || user.name)
+  );
+
+  if (!token || !hasIdentity) {
+    return false;
+  }
+
+  localStorage.setItem(AUTH_TOKEN_KEY, String(token));
+  localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user));
+  return true;
+}
+
+async function postToAppsScript(bodyObj) {
+  const response = await fetch(DEPLOYED_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    redirect: 'follow',
+    body: JSON.stringify(bodyObj)
+  });
+
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}`);
+  }
+
+  const text = (await response.text()).trim();
+  if (text === 'true') return true;
+  if (text === 'false') return false;
+
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error('Server returned non-JSON response.');
+  }
+}
+
+async function handleLogin() {
+  errorMessage.value = '';
+  successMessage.value = '';
+
+  if (!identifier.value || !password.value) {
+    errorMessage.value = 'Please enter both Email/User ID and Password.';
+    return;
+  }
+
+  loading.value = true;
+  try {
+    const payload = await postToAppsScript({
+      action: 'login',
+      identifier: identifier.value,
+      email: identifier.value,
+      password: password.value,
+      rememberMe: rememberMe.value
+    });
+
+    if (payload === false || payload?.success === false || payload?.ok === false) {
+      errorMessage.value = payload?.message || 'Invalid Email / User ID or password.';
+      return;
+    }
+
+    const saved = persistAuthSession(payload, identifier.value);
+    if (!saved) {
+      errorMessage.value = 'Login succeeded, but token/user data was missing.';
+      return;
+    }
+
+    if (!isAuthenticated()) {
+      errorMessage.value = 'Session check failed after login.';
+      return;
+    }
+
+    await router.replace(getRedirectTarget());
+  } catch (err) {
+    console.error('Login error:', err);
+    errorMessage.value = err?.message || 'Network error while signing in.';
+  } finally {
+    loading.value = false;
+  }
+}
+
+onMounted(() => {
+  if (isAuthenticated()) {
+    router.replace(getRedirectTarget());
+  }
+});
+</script>
+
 <style scoped>
-.login-page {
-  position: relative;
-  overflow: hidden;
+.auth-shell {
   min-height: 100vh;
   display: grid;
   place-items: center;
-  padding: 18px;
+  padding: 16px;
   background:
-    radial-gradient(circle at 15% 20%, rgba(33, 115, 70, 0.22), transparent 45%),
-    radial-gradient(circle at 85% 80%, rgba(15, 118, 110, 0.2), transparent 48%),
-    linear-gradient(135deg, #e6efe9 0%, #eef3f7 52%, #dce7e2 100%);
-  font-family: 'Calibri', 'Segoe UI', Arial, sans-serif;
-  font-size: 12px;
-  color: #0f172a;
+    radial-gradient(circle at 15% 15%, rgba(47, 107, 68, 0.14), transparent 40%),
+    radial-gradient(circle at 85% 85%, rgba(15, 118, 110, 0.12), transparent 42%),
+    #eef3f0;
+  font-family: Inter, system-ui, -apple-system, sans-serif;
 }
 
-.ambient-orb {
-  position: absolute;
-  border-radius: 999px;
-  filter: blur(56px);
-  pointer-events: none;
-  z-index: 0;
-}
-
-.orb-emerald {
-  width: 300px;
-  height: 300px;
-  top: -70px;
-  left: -60px;
-  background: rgba(33, 115, 70, 0.32);
-}
-
-.orb-teal {
-  width: 280px;
-  height: 280px;
-  right: -70px;
-  bottom: -60px;
-  background: rgba(20, 184, 166, 0.24);
-}
-
-.orb-slate {
-  width: 220px;
-  height: 220px;
-  bottom: 18%;
-  left: 22%;
-  background: rgba(148, 163, 184, 0.25);
-}
-
-.login-card {
-  position: relative;
-  z-index: 1;
+.auth-layout {
   width: 100%;
-  max-width: 380px;
-  border-radius: 16px;
+  max-width: 760px;
+  display: grid;
+  grid-template-columns: 0.88fr 1.12fr;
+  background: #ffffff;
+  border-radius: 18px;
   overflow: hidden;
-  background: rgba(255, 255, 255, 0.62);
-  backdrop-filter: blur(18px) saturate(150%);
-  -webkit-backdrop-filter: blur(18px) saturate(150%);
-  border: 1px solid rgba(255, 255, 255, 0.78);
   box-shadow:
-    0 20px 45px rgba(15, 23, 42, 0.14),
-    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    0 18px 44px rgba(15, 35, 25, 0.11),
+    0 0 0 1px rgba(15, 35, 25, 0.05);
 }
 
-.login-topbar {
+.brand-panel {
+  padding: 26px 24px;
+  background: linear-gradient(155deg, #1b4332 0%, #2f6b44 60%, #1e564a 100%);
+  color: #f3f8f5;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 20px;
+}
+
+.brand-top {
   display: flex;
   align-items: center;
-  gap: 11px;
-  padding: 14px 16px;
-  background: linear-gradient(
-    135deg,
-    rgba(33, 115, 70, 0.88) 0%,
-    rgba(20, 83, 45, 0.92) 100%
-  );
-  border-bottom: 1px solid rgba(255, 255, 255, 0.28);
-  color: #ffffff;
+  gap: 10px;
 }
 
-.brand-badge {
-  width: 34px;
-  height: 34px;
+.brand-mark {
+  width: 36px;
+  height: 36px;
   border-radius: 10px;
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.24);
   display: grid;
   place-items: center;
-  background: rgba(255, 255, 255, 0.18);
-  border: 1px solid rgba(220, 252, 231, 0.55);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45);
   font-weight: 700;
-  font-size: 15px;
+  font-size: 16px;
 }
 
-.login-title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 700;
-  line-height: 1.2;
-  letter-spacing: 0.2px;
+.brand-mark.sm {
+  width: 28px;
+  height: 28px;
+  font-size: 13px;
+  border-radius: 8px;
+  background: #2f6b44;
+  color: #fff;
+  border: none;
 }
 
-.login-subtitle {
-  margin: 2px 0 0;
-  font-size: 10.5px;
-  color: #dcfce7;
-}
-
-.login-form {
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.err-banner {
-  padding: 8px 10px;
-  border-radius: 10px;
-  background: rgba(254, 242, 242, 0.82);
-  border: 1px solid rgba(248, 113, 113, 0.65);
-  color: #b91c1c;
-  font-size: 11px;
-  font-weight: 600;
-  backdrop-filter: blur(8px);
-}
-
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.field span {
+.brand-tag {
+  display: block;
   font-size: 10px;
+  letter-spacing: 0.12em;
   font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.4px;
-  color: #1e293b;
+  opacity: 0.85;
 }
 
-.ctrl {
-  width: 100%;
-  height: 34px;
-  padding: 0 10px;
-  border-radius: 9px;
-  border: 1px solid rgba(148, 163, 184, 0.55);
-  background: rgba(255, 255, 255, 0.72);
-  backdrop-filter: blur(8px);
+.brand-sub {
+  margin: 1px 0 0;
   font-size: 12px;
-  color: #0f172a;
-  box-sizing: border-box;
-  transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+  opacity: 0.9;
 }
 
-.ctrl::placeholder {
+.brand-copy h2 {
+  margin: 0 0 8px;
+  font-size: 23px;
+  line-height: 1.16;
+  letter-spacing: -0.02em;
+}
+
+.brand-copy p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: rgba(243, 248, 245, 0.85);
+}
+
+.brand-highlights {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 7px;
+  font-size: 12px;
+  color: rgba(243, 248, 245, 0.92);
+}
+
+.brand-highlights li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #86efac;
+  flex-shrink: 0;
+}
+
+.auth-card {
+  padding: 26px 26px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.mobile-brand {
+  display: none;
+  align-items: center;
+  gap: 7px;
+  font-weight: 700;
+  font-size: 14px;
+  color: #1b4332;
+  margin-bottom: 8px;
+}
+
+.card-head h1 {
+  margin: 0;
+  font-size: 20px;
+  color: #0f172a;
+  letter-spacing: -0.02em;
+}
+
+.card-head p {
+  margin: 3px 0 0;
+  font-size: 12.5px;
   color: #64748b;
 }
 
-.ctrl:focus {
-  outline: none;
-  background: rgba(255, 255, 255, 0.94);
-  border-color: rgba(33, 115, 70, 0.85);
-  box-shadow: 0 0 0 3px rgba(33, 115, 70, 0.18);
+.auth-form {
+  margin-top: 18px;
+  display: grid;
+  gap: 12px;
 }
 
-.password-wrap {
+.field {
+  display: grid;
+  gap: 4px;
+}
+
+.field > span {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #334155;
+}
+
+.input-wrap {
+  position: relative;
   display: flex;
-  gap: 6px;
+  align-items: center;
 }
 
-.ctrl-password {
-  flex: 1;
-}
-
-.toggle-btn {
-  height: 34px;
-  padding: 0 11px;
-  border-radius: 9px;
-  border: 1px solid rgba(148, 163, 184, 0.55);
-  background: rgba(255, 255, 255, 0.62);
-  backdrop-filter: blur(8px);
+.input-wrap input {
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  font-size: 13px;
   color: #0f172a;
+  background: #fff;
+  box-sizing: border-box;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.input-wrap.has-action input {
+  padding-right: 54px;
+}
+
+.input-wrap input:focus {
+  outline: none;
+  border-color: #2f6b44;
+  box-shadow: 0 0 0 3px rgba(47, 107, 68, 0.13);
+}
+
+.ghost-toggle {
+  position: absolute;
+  right: 6px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #475569;
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
-  white-space: nowrap;
-  transition: background 0.18s ease, border-color 0.18s ease;
 }
 
-.toggle-btn:hover {
-  background: rgba(255, 255, 255, 0.9);
-  border-color: rgba(33, 115, 70, 0.6);
+.ghost-toggle:hover {
+  background: #f1f5f9;
+  color: #0f172a;
 }
 
-.meta-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.check-label {
+.checkbox-row {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  color: #1e293b;
+  gap: 7px;
+  font-size: 12.5px;
+  color: #475569;
   cursor: pointer;
 }
 
-.check-label input[type='checkbox'] {
-  accent-color: #217346;
-  cursor: pointer;
+.checkbox-row input {
+  accent-color: #2f6b44;
+  width: 14px;
+  height: 14px;
 }
 
-.btn {
-  height: 36px;
-  padding: 0 14px;
-  border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.35);
+.alert {
+  padding: 8px 10px;
+  border-radius: 8px;
   font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.25px;
+  line-height: 1.35;
+}
+
+.alert-error {
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+}
+
+.alert-success {
+  background: #f0fdf4;
+  color: #166534;
+  border: 1px solid #bbf7d0;
+}
+
+.primary-btn {
+  margin-top: 2px;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 9px;
+  background: linear-gradient(135deg, #2f6b44 0%, #1f5134 100%);
+  color: #fff;
+  font-size: 13.5px;
+  font-weight: 600;
   cursor: pointer;
-  transition: transform 0.15s ease, box-shadow 0.18s ease, filter 0.18s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  transition: transform 0.12s ease, opacity 0.15s ease;
+  box-shadow: 0 6px 16px rgba(47, 107, 68, 0.22);
 }
 
-.btn-green {
-  background: linear-gradient(
-    135deg,
-    rgba(33, 115, 70, 0.94) 0%,
-    rgba(24, 87, 52, 0.98) 100%
-  );
-  color: #ffffff;
-  box-shadow:
-    0 8px 20px rgba(24, 87, 52, 0.28),
-    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+.primary-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
 }
 
-.btn-green:hover:not(:disabled) {
-  filter: brightness(1.06);
-  box-shadow:
-    0 10px 24px rgba(24, 87, 52, 0.36),
-    inset 0 1px 0 rgba(255, 255, 255, 0.45);
-}
-
-.btn-green:active:not(:disabled) {
-  transform: translateY(1px);
-}
-
-.btn:disabled {
-  opacity: 0.6;
+.primary-btn:disabled {
+  opacity: 0.65;
   cursor: not-allowed;
+  box-shadow: none;
+}
+
+.spinner {
+  width: 13px;
+  height: 13px;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  border-top-color: #ffffff;
+  border-radius: 999px;
+  animation: spin 0.7s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 720px) {
+  .auth-layout {
+    grid-template-columns: 1fr;
+    max-width: 400px;
+  }
+
+  .brand-panel {
+    display: none;
+  }
+
+  .mobile-brand {
+    display: flex;
+  }
+
+  .auth-card {
+    padding: 22px 18px;
+  }
 }
 </style>

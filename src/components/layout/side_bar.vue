@@ -13,7 +13,7 @@
     <div class="sidebar-content px-3">
       <ul class="nav nav-pills flex-column gap-1">
         <li class="nav-item">
-          <RouterLink to="/" class="nav-link">
+          <RouterLink :to="{ name: 'Dashboard' }" class="nav-link">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
               class="me-2">
               <path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
@@ -47,7 +47,7 @@
           <div class="collapse ms-3 border-start ps-2 my-1" id="order_master">
             <ul class="nav nav-pills flex-column gap-1">
               <li>
-                <RouterLink to="/addNewOrderNo" class="nav-link py-1 fs-7">Add New Order</RouterLink>
+                <router-link :to="{ name: 'AddNewOrder' }" class="nav-link py-1 fs-7">Add New Order</router-link>
               </li>
             </ul>
           </div>
@@ -68,13 +68,13 @@
           <div class="collapse ms-3 border-start ps-2 my-1" id="dailyReport">
             <ul class="nav nav-pills flex-column gap-1">
               <li>
-                <RouterLink to="/DailyCutting" class="nav-link py-1 fs-7">Cutting Report</RouterLink>
+                <router-link :to="{ name: 'DailyCutting' }" class="nav-link py-1 fs-7">Cutting Report</router-link>
               </li>
               <li>
-                <RouterLink to="/DailyInputReport" class="nav-link py-1 fs-7">Daily Input Report </RouterLink>
+                <router-link :to="{ name: 'DailyInput' }" class="nav-link py-1 fs-7">Daily Input Report</router-link>
               </li>
               <li>
-                <RouterLink to="/DailySewingQcPass" class="nav-link py-1 fs-7">Daily Sewing Report</RouterLink>
+                <router-link :to="{ name: 'DailySewingQcPass' }" class="nav-link py-1 fs-7">Daily Sewing Report</router-link>
               </li>
             </ul>
           </div>
@@ -92,7 +92,7 @@
           <div class="collapse ms-3 border-start ps-2 my-1" id="liveboard">
             <ul class="nav nav-pills flex-column gap-1">
               <li>
-                <RouterLink to="/live_board" class="nav-link py-1 fs-7">Production Board</RouterLink>
+                <router-link :to="{ name: 'LiveBoard' }" class="nav-link py-1 fs-7">Production Board</router-link>
               </li>
             </ul>
           </div>
@@ -111,10 +111,10 @@
             </svg>
             User
           </a>
-          <div class="collapse ms-3 border-start ps-2 my-1" id="connectCollapse">
+          <div class="collapse ms-3 border-start ps-2 my-1" id="userMenu">
             <ul class="nav nav-pills flex-column gap-1">
               <li>
-                <RouterLink to="/user" class="nav-link py-1 fs-7">User list</RouterLink>
+                <router-link :to="{ name: 'UserList' }" class="nav-link py-1 fs-7">User list</router-link>
               </li>
             </ul>
           </div>
@@ -134,10 +134,10 @@
           <div class="collapse ms-3 border-start ps-2 my-1" id="skillTest">
             <ul class="nav nav-pills flex-column gap-1">
               <li>
-                <RouterLink to="/Empolyee_Evaluation" class="nav-link py-1 fs-7">Skill Test</RouterLink>
+                <RouterLink :to="{ name: 'EmpolyeeEvaluation' }" class="nav-link py-1 fs-7">Skill Test</RouterLink>
               </li>
               <li>
-                <RouterLink to="/test" class="nav-link py-1 fs-7"> Test</RouterLink>
+                <RouterLink :to="{ name: 'test' }" class="nav-link py-1 fs-7">Test</RouterLink>
               </li>
             </ul>
           </div>
@@ -158,16 +158,16 @@
           <div class="collapse ms-3 border-start ps-2 my-1" id="library">
             <ul class="nav nav-pills flex-column gap-1">
               <li>
-                <RouterLink to="/item_list" class="nav-link py-1 fs-7">Item List</RouterLink>
+                <RouterLink :to="{ name: 'ItemList' }" class="nav-link py-1 fs-7">Item List</RouterLink>
               </li>
               <li>
-                <RouterLink to="/buyer_list" class="nav-link py-1 fs-7">Buyer List</RouterLink>
+                <RouterLink :to="{ name: 'BuyerList' }" class="nav-link py-1 fs-7">Buyer List</RouterLink>
               </li>
               <li>
-                <RouterLink to="/machine_list" class="nav-link py-1 fs-7">Machine List</RouterLink>
+                <RouterLink :to="{ name: 'MachineList' }" class="nav-link py-1 fs-7">Machine List</RouterLink>
               </li>
               <li>
-                <RouterLink to="/add_line" class="nav-link py-1 fs-7">Add Line </RouterLink>
+                <RouterLink :to="{ name: 'AddLine' }" class="nav-link py-1 fs-7">Add Line</RouterLink>
               </li>
             </ul>
           </div>
@@ -188,10 +188,10 @@
           <div class="collapse ms-3 border-start ps-2 my-1" id="smv">
             <ul class="nav nav-pills flex-column gap-1">
               <li>
-                <RouterLink to="/add_smv" class="nav-link py-1 fs-7">Add SMV</RouterLink>
+                <RouterLink :to="{ name: 'AddSMV' }" class="nav-link py-1 fs-7">Add SMV</RouterLink>
               </li>
               <li>
-                <RouterLink to="/smv_list" class="nav-link py-1 fs-7">SMV List</RouterLink>
+                <RouterLink :to="{ name: 'SMVList' }" class="nav-link py-1 fs-7">SMV List</RouterLink>
               </li>
             </ul>
           </div>
@@ -213,10 +213,10 @@
           <div class="collapse ms-3 border-start ps-2 my-1" id="ob">
             <ul class="nav nav-pills flex-column gap-1">
               <li>
-                <RouterLink to="/add_ob" class="nav-link py-1 fs-7">Add Operation </RouterLink>
+                <RouterLink :to="{ name: 'AddOB' }" class="nav-link py-1 fs-7">Add Operation</RouterLink>
               </li>
               <li>
-                <RouterLink to="/ob_list" class="nav-link py-1 fs-7">OB List</RouterLink>
+                <RouterLink :to="{ name: 'OBList' }" class="nav-link py-1 fs-7">OB List</RouterLink>
               </li>
             </ul>
           </div>
@@ -241,7 +241,7 @@
           <div class="collapse ms-3 border-start ps-2 my-1" id="lbs">
             <ul class="nav nav-pills flex-column gap-1">
               <li>
-                <RouterLink to="/add_lbs" class="nav-link py-1 fs-7">Add L.B.S </RouterLink>
+                <RouterLink :to="{ name: 'AddLbs' }" class="nav-link py-1 fs-7">Add L.B.S</RouterLink>
               </li>
             </ul>
           </div>
@@ -260,10 +260,10 @@
           <div class="collapse ms-3 border-start ps-2 my-1" id="npt">
             <ul class="nav nav-pills flex-column gap-1">
               <li>
-                <RouterLink to="/npt_by_qr_code" class="nav-link py-1 fs-7">NPT </RouterLink>
+                <router-link :to="{ name: 'NPTByQRCode' }" class="nav-link py-1 fs-7">NPT</router-link>
               </li>
               <li>
-                <RouterLink to="/add_problem" class="nav-link py-1 fs-7">Add Problem</RouterLink>
+                <RouterLink :to="{ name: 'AddProblem' }" class="nav-link py-1 fs-7">Add Problem</RouterLink>
               </li>
             </ul>
           </div>
@@ -289,10 +289,10 @@
           <div class="collapse ms-3 border-start ps-2 my-1" id="machineInventory">
             <ul class="nav nav-pills flex-column gap-1">
               <li>
-                <RouterLink to="/addMachine" class="nav-link py-1 fs-7">Add Machine</RouterLink>
+                <RouterLink :to="{ name: 'AddMachine' }" class="nav-link py-1 fs-7">Add Machine</RouterLink>
               </li>
               <li>
-                <RouterLink to="/Add_MC_Line_Wise" class="nav-link py-1 fs-7">Add MC Line Wise</RouterLink>
+                <RouterLink :to="{ name: 'AddMCLineWise' }" class="nav-link py-1 fs-7">Add MC Line Wise</RouterLink>
               </li>
             </ul>
           </div>
@@ -328,10 +328,10 @@
           data-bs-toggle="dropdown" aria-expanded="false">
           <div
             class="bg-primary text-white rounded-circle me-2 d-flex align-items-center justify-content-center flex-shrink-0 fw-semibold"
-            style="width: 32px; height: 32px; font-size: 0.8rem;">JD</div>
+            style="width: 32px; height: 32px; font-size: 0.8rem;">{{ userInitials }}</div>
           <div class="overflow-hidden me-auto" style="line-height: 1.2;">
-            <strong class="d-block small text-truncate">Jane Doe</strong>
-            <span class="text-muted" style="font-size: 0.75rem;">Admin</span>
+            <strong class="d-block small text-truncate">{{ user?.name || 'User' }}</strong>
+            <span class="text-muted" style="font-size: 0.75rem;">{{ user?.role || 'User' }}</span>
           </div>
         </a>
         <ul class="dropdown-menu dropdown-menu-end text-small shadow border-0" aria-labelledby="dropdownUser">
@@ -340,7 +340,11 @@
           <li>
             <hr class="dropdown-divider">
           </li>
-          <li><a class="dropdown-item text-danger" href="#">Sign out</a></li>
+          <li>
+            <a class="dropdown-item text-danger" href="#" @click.prevent="handleLogout">
+              Sign out
+            </a>
+          </li>
         </ul>
       </div>
     </div>
@@ -348,8 +352,101 @@
 </template>
 
 <script setup>
+import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { useRouter } from 'vue-router';
+import { useToast } from 'vue-toast-notification';
+import { authAPI } from '@/services/auth/user_api.js';
+
 defineProps({
+  searchQuery: String,
+  isSyncing: Boolean,
+  isSidebarCollapsed: Boolean,
   isCollapsed: Boolean
+});
+defineEmits(['toggle-sidebar', 'update:searchQuery', 'sync']);
+
+const router = useRouter();
+const toast = useToast();
+
+const AUTH_STORAGE_KEY = 'mis_auth_session_v1';
+const AUTH_TOKEN_KEY = 'auth_token';
+const AUTH_USER_KEY = 'auth_user';
+
+const user = ref(null);
+
+function readSession() {
+  const raw =
+    localStorage.getItem(AUTH_STORAGE_KEY) ||
+    sessionStorage.getItem(AUTH_STORAGE_KEY);
+  if (raw) {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  const token = localStorage.getItem(AUTH_TOKEN_KEY) || sessionStorage.getItem(AUTH_TOKEN_KEY);
+  const rawUser = localStorage.getItem(AUTH_USER_KEY) || sessionStorage.getItem(AUTH_USER_KEY);
+  if (!token && !rawUser) return null;
+  try {
+    return { token, user: rawUser ? JSON.parse(rawUser) : null };
+  } catch {
+    return null;
+  }
+}
+
+function syncUserFromStorage() {
+  const session = readSession();
+  user.value = session?.user || null;
+}
+
+const userInitials = computed(() => {
+  const name = String(user.value?.name || user.value?.email || 'U').trim();
+  const parts = name.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+  }
+  return name.slice(0, 2).toUpperCase() || 'U';
+});
+
+function clearAllAuthStorage() {
+  for (const storage of [localStorage, sessionStorage]) {
+    storage.removeItem(AUTH_STORAGE_KEY);
+    storage.removeItem(AUTH_TOKEN_KEY);
+    storage.removeItem(AUTH_USER_KEY);
+  }
+  user.value = null;
+}
+
+const handleLogout = async () => {
+  const session = readSession();
+
+  try {
+    if (session?.token) {
+      await Promise.race([
+        authAPI.logout(session.token),
+        new Promise((resolve) => setTimeout(resolve, 2500))
+      ]);
+    }
+  } catch (err) {
+    console.warn('Logout API warning:', err);
+  } finally {
+    clearAllAuthStorage();
+    toast.success('Signed out.');
+    await router.replace({ name: 'login' });
+    if (router.currentRoute.value.path !== '/') {
+      window.location.replace('/');
+    }
+  }
+};
+
+onMounted(() => {
+  syncUserFromStorage();
+  window.addEventListener('storage', syncUserFromStorage);
+});
+
+onUnmounted(() => {
+  window.removeEventListener('storage', syncUserFromStorage);
 });
 </script>
 
@@ -363,7 +460,6 @@ defineProps({
   z-index: 1045;
   background-color: #ffffff;
   border-right: 1px solid #e2e8f0;
-  /* এখানে transform এবং width উভয়টিতেই ট্রানজিশন যোগ করা হয়েছে যাতে কোনো জাম্পিং না করে */
   transition: transform 0.3s ease, width 0.3s ease;
 }
 
