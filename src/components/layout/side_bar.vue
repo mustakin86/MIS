@@ -74,7 +74,30 @@
                 <router-link :to="{ name: 'DailyInput' }" class="nav-link py-1 fs-7">Daily Input Report</router-link>
               </li>
               <li>
-                <router-link :to="{ name: 'DailySewingQcPass' }" class="nav-link py-1 fs-7">Daily Sewing Report</router-link>
+                <router-link :to="{ name: 'DailySewingQcPass' }" class="nav-link py-1 fs-7">Daily Sewing
+                  Report</router-link>
+              </li>
+            </ul>
+          </div>
+        </li>
+        <li class="nav-item">
+          <a href="#dailyEfficency" class="nav-link dropdown-toggle collapsed" data-bs-toggle="collapse" role="button"
+            aria-expanded="false" aria-controls="dailyEfficency">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" stroke-linejoin="round" class="me-2" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+              <line x1="16" y1="2" x2="16" y2="6" />
+              <line x1="8" y1="2" x2="8" y2="6" />
+              <line x1="3" y1="10" x2="21" y2="10" />
+              <polyline points="9 16 11 18 15 14" />
+            </svg>
+            Efficiency Report
+          </a>
+          <div class="collapse ms-3 border-start ps-2 my-1" id="dailyEfficency">
+            <ul class="nav nav-pills flex-column gap-1">
+              <li>
+                <router-link :to="{ name: 'DailyEfficiency' }" class="nav-link py-1 fs-7">Daily Efficiency
+                  Report</router-link>
               </li>
             </ul>
           </div>
@@ -188,10 +211,10 @@
           <div class="collapse ms-3 border-start ps-2 my-1" id="smv">
             <ul class="nav nav-pills flex-column gap-1">
               <li>
-                <RouterLink :to="{ name: 'AddSMV' }" class="nav-link py-1 fs-7">Add SMV</RouterLink>
+                <Router-Link :to="{ name: 'AddSMV' }" class="nav-link py-1 fs-7">Add SMV</Router-Link>
               </li>
               <li>
-                <RouterLink :to="{ name: 'SMVList' }" class="nav-link py-1 fs-7">SMV List</RouterLink>
+                <Router-Link :to="{ name: 'SMVList' }" class="nav-link py-1 fs-7">SMV List</Router-Link>
               </li>
             </ul>
           </div>

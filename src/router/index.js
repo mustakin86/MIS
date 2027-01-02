@@ -107,7 +107,7 @@ const routes = [
       },
       {
         path: 'add_problem',
-         name: 'AddProblem',
+        name: 'AddProblem',
         component: () => import('@/views/npt_QR_code/add_problem.vue')
       },
       {
@@ -129,6 +129,11 @@ const routes = [
         path: 'DailySewingQcPass',
         name: 'DailySewingQcPass',
         component: () => import('@/views/DailyReport/DailySewingQcPass.vue')
+      },
+      {
+        path: 'DailyEfficiency',
+        name: 'DailyEfficiency',
+        component: () => import('@/views/Efficiency/DailyEfficiency.vue')
       },
       {
         path: 'Add_MC_Line_Wise',
